@@ -1,0 +1,17 @@
+{
+  "portalHost": "10.1.99.100",
+  "portalPort": 801,
+  "accountId": "你的学号",
+  "operatorSuffix": "@telecom",
+  "passwordPlain": "",
+  "passwordEncrypted": "",
+  "onlineProbes": ["223.5.5.5:443", "119.29.29.29:443"],
+  "pollSeconds": 6,
+  "retryBaseSeconds": 5,
+  "retryMaxSeconds": 60,
+  "verifyTries": 3,
+  "verifyGapSeconds": 3,
+  "notify": true,
+  "logFile": "C:/Users/17103/Desktop/校园网自动登录脚本windows版/wxxy-login.log",
+  "ssid": "i-wxxy"
+}
