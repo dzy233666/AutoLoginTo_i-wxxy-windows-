@@ -1,0 +1,27 @@
+# ===== 个人账号 / 敏感文件：绝不能提交 =====
+config.json
+wxxy-login.log
+wxxy-login.log.1
+wxxy-setup.log
+.monitor.stop
+
+# ===== 客户端构建产物 =====
+/WxxyClient.exe
+/AntdUI.dll
+
+# ===== 绕网 / 协议类文档：只留本地，勿推送 =====
+绕网方案-决策.md
+网络协议知识梳理.md
+
+# ===== 系统 / 编辑器 =====
+Thumbs.db
+Desktop.ini
+*.tmp
+
+# ===== 日志 / 临时文件 / 压缩包：勿提交 =====
+*.log
+*.log.*
+.temp/
+*.zip
+*.test.exe
+*.pdb

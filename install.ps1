@@ -6,7 +6,7 @@
     1. 交互式填写 运营商 / 学号 / 密码，生成 config.json
     2. 密码默认用 Windows DPAPI 加密后存储（只在本机、本用户下可解密）
     3. 可选立即测试登录一次
-    4. 把后台监视器注册到"启动文件夹"，开机登录后自动运行
+    4. 把后台监视器注册到"当前用户登录时自动运行"（注册表 Run 项）
 
   运行方式：在资源管理器里双击 install.cmd，或在终端里执行
       powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
@@ -18,6 +18,12 @@ function Get-ScriptDir {
 }
 $DIR = Get-ScriptDir
 $ConfigPath = Join-Path $DIR 'config.json'
+
+if (Test-Path -LiteralPath (Join-Path $DIR 'WxxyClient.exe')) {
+    Write-Host '提示：检测到图形客户端 WxxyClient.exe。日常请直接运行它进行配置和开机自启；' -ForegroundColor Yellow
+    Write-Host '      本 install.ps1 现在只负责生成/修改 config.json，供备用 PowerShell 方案使用。' -ForegroundColor Yellow
+    Write-Host ''
+}
 
 function SecureToPlain {
     param($secure)
@@ -90,11 +96,17 @@ $cfg = [ordered]@{
     passwordPlain     = ''          # 若想明文存储，可手动填入；留空则用下面的 DPAPI 加密
     passwordEncrypted = $pwdEncrypted
     onlineProbes      = @('223.5.5.5:443', '119.29.29.29:443')
-    pollSeconds       = 6
+    pollSeconds       = 6           # 已在线时的检查节拍（只采样本机流量）
+    fastPollSeconds   = 1           # 未接入/刚接入校园网时的快速轮询间隔
+    trafficKbThreshold = 32         # 在线时：6 秒内本机流量超过该值才真正探测外网
+    onlineProbeMaxSeconds = 60      # 在线且空闲时，至少这么久做一次外网兜底探测
+    postLoginBoostSeconds = 120     # 登录后保持高频探测的时长（防刚登就被踢）
     retryBaseSeconds  = 5
     retryMaxSeconds   = 60
-    verifyTries       = 3
-    verifyGapSeconds  = 3
+    portalTimeoutMs   = 600         # 认证服务器单次探测超时
+    probeTimeoutMs    = 800         # 外网探测单次超时（并发）
+    verifyTimeoutSeconds = 8        # 登录后复核外网的最长等待
+    autoConnectWifi   = $true       # 无线网卡断开时自动请求连接 ssid
     notify            = $true
     logFile           = (Join-Path $DIR 'wxxy-login.log')
     ssid              = 'i-wxxy'
@@ -112,25 +124,36 @@ if ($doTest -in @('y','Y','yes','YES')) {
     Write-Host ('测试结束。若上面显示 登录结果：ok/online 表示成功。日志见 ' + $cfg.logFile) -ForegroundColor Yellow
 }
 
-# ---- 7. 注册开机自启（启动文件夹快捷方式）----
-Write-Host ''
-$reg = Read-Host '是否注册开机自启（登录桌面后自动后台登录）？[Y/n]'
-if ($reg -notin @('n','N','no','NO')) {
-    $startupDir = [Environment]::GetFolderPath('Startup')
-    $lnkPath = Join-Path $startupDir 'i-wxxy-auto-login.lnk'
-    try {
-        $shell = New-Object -ComObject WScript.Shell
-        $lnk = $shell.CreateShortcut($lnkPath)
-        $lnk.TargetPath = (Get-Command powershell.exe).Source
-        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$DIR\monitor.ps1`" -ConfigPath `"$ConfigPath`""
-        $lnk.WorkingDirectory = $DIR
-        $lnk.WindowStyle = 7   # minimized
-        $lnk.Description = 'i-wxxy 校园网自动登录后台监视器'
-        $lnk.Save()
-        Write-Host ("开机自启已注册：" + $lnkPath) -ForegroundColor Green
-    } catch {
-        Write-Host ('注册自启失败：' + $_.Exception.Message) -ForegroundColor Red
-        Write-Host '可稍后手动把 monitor.ps1 的快捷方式放进启动文件夹。'
+# ---- 7. 开机自启 ----
+$guiExe = Join-Path $DIR 'WxxyClient.exe'
+if (Test-Path -LiteralPath $guiExe) {
+    Write-Host '检测到图形客户端 WxxyClient.exe：跳过 PowerShell 监视器的开机自启注册。' -ForegroundColor Yellow
+    Write-Host '请直接运行 WxxyClient.exe，在设置里勾选“登录 Windows 时自动启动”。' -ForegroundColor Yellow
+} else {
+    Write-Host ''
+    $reg = Read-Host '是否注册开机自启（登录 Windows 后自动后台登录）？[Y/n]'
+    if ($reg -notin @('n','N','no','NO')) {
+        try {
+            # 通过 launch-hidden.vbs 启动：Windows Terminal 作为默认终端时会无视 -WindowStyle Hidden，
+            # 直接弹出一个“Windows PowerShell”终端窗口；用 wscript 隐藏启动可以彻底避免。
+            $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+            $vbs = Join-Path $DIR 'launch-hidden.vbs'
+            $runCmd = '"' + $wscript + '" //B //Nologo "' + $vbs + '"'
+            $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+            if (-not (Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey -Force | Out-Null }
+            New-ItemProperty -Path $runKey -Name 'i-wxxy-auto-login' -Value $runCmd -PropertyType String -Force | Out-Null
+            Write-Host '开机自启已注册：HKCU\Software\Microsoft\Windows\CurrentVersion\Run\i-wxxy-auto-login（隐藏启动）' -ForegroundColor Green
+
+            # 旧版用的是「启动文件夹」快捷方式：移除它，避免每次登录启动两份监视器
+            $oldLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'i-wxxy-auto-login.lnk'
+            if (Test-Path -LiteralPath $oldLnk) {
+                Remove-Item -LiteralPath $oldLnk -Force
+                Write-Host '已移除旧版启动文件夹快捷方式（自启已改为更早触发的 Run 项）。' -ForegroundColor Yellow
+            }
+        } catch {
+            Write-Host ('注册自启失败：' + $_.Exception.Message) -ForegroundColor Red
+            Write-Host '可稍后手动把 monitor.ps1 的快捷方式放进启动文件夹。'
+        }
     }
 }
 

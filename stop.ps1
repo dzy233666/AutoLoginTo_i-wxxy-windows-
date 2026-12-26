@@ -3,9 +3,10 @@
   stop.ps1 —— 停止当前运行中的后台监视器（优雅退出）
 
   说明：
-  - 只停"这一次"，不会删除开机自启，下次登录桌面它还会自动启动。
-  - 想永久关闭"开机自启"：运行 uninstall.cmd，或删除启动文件夹里的
-    i-wxxy-auto-login.lnk（见 方案说明.md）。
+  - 只停"这一次"，不会删除开机自启，下次登录 Windows 时它还会自动启动。
+  - 想永久关闭"开机自启"：运行 uninstall.cmd，或删除注册表
+    HKCU\Software\Microsoft\Windows\CurrentVersion\Run 下的 i-wxxy-auto-login
+    （见 方案说明.md）。
 #>
 $ErrorActionPreference = 'Continue'
 
@@ -23,6 +24,15 @@ function Get-MonitorProcs {
 }
 
 Write-Host '检查是否运行中的后台监视器...'
+$clients = @(Get-Process -Name 'WxxyClient' -ErrorAction SilentlyContinue)
+foreach ($c in $clients) {
+    try {
+        Stop-Process -Id $c.Id -Force
+        Write-Host ("已停止图形客户端 PID " + $c.Id) -ForegroundColor Green
+    } catch {}
+}
+if ($clients.Count -gt 0) { Write-Host '图形客户端已停止（托盘图标会消失）。' -ForegroundColor Green }
+
 $proc = @(Get-MonitorProcs)
 if ($proc.Count -eq 0) {
     Write-Host '当前没有运行中的后台监视器（未启动，或已停止）。' -ForegroundColor Green
