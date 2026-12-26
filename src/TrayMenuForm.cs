@@ -39,6 +39,9 @@ namespace WxxyClient
         private Font _font;
         private Font _fontBold;
         private Font _fontStatus;
+        private byte[] _baseTint;
+        private int _baseTintW;
+        private int _baseTintH;
 
         public TrayMenuForm(TrayApp app)
         {
@@ -205,12 +208,21 @@ namespace WxxyClient
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
-            if (_glassApplied)
+            // 玻璃窗口不要先擦成黑色，否则悬停重绘时会闪一下未合成的底。
+            if (_glassApplied) return;
+            e.Graphics.Clear(Color.FromArgb(246, 246, 248));
+        }
+
+        private const int WM_ERASEBKGND = 0x0014;
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_ERASEBKGND && _glassApplied)
             {
-                e.Graphics.Clear(Color.Black);
+                m.Result = (IntPtr)1;
                 return;
             }
-            e.Graphics.Clear(Color.FromArgb(246, 246, 248));
+            base.WndProc(ref m);
         }
 
         // ---------------- painting ----------------
@@ -407,6 +419,23 @@ namespace WxxyClient
             }
         }
 
+        private void DrawHoverPill(Graphics g, int active)
+        {
+            if (active < 0 || active >= _entries.Count || !_entries[active].Clickable) return;
+            Entry en = _entries[active];
+            int insetX = S(5);
+            RectangleF r = new RectangleF(insetX, en.Bounds.Y + S(1), en.Bounds.Width - insetX * 2, en.Bounds.Height - S(2));
+            if (r.Width <= 0 || r.Height <= 0) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color tint = en.Danger ? Color.FromArgb(52, 255, 69, 58) : Color.FromArgb(40, 0, 96, 200);
+            using (GraphicsPath path = RoundedRect(r, S(7)))
+            using (SolidBrush b = new SolidBrush(tint))
+            {
+                g.FillPath(b, path);
+            }
+            g.SmoothingMode = SmoothingMode.None;
+        }
+
         private Bitmap BuildGlassTint(int w, int h, int active)
         {
             Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
@@ -414,24 +443,7 @@ namespace WxxyClient
             using (Graphics g = Graphics.FromImage(bmp))
             {
 
-                // 悬停 / 键盘选中高亮
-                if (active >= 0 && active < _entries.Count && _entries[active].Clickable)
-                {
-                    Entry en = _entries[active];
-                    int insetX = S(5);
-                    RectangleF r = new RectangleF(insetX, en.Bounds.Y + S(1), en.Bounds.Width - insetX * 2, en.Bounds.Height - S(2));
-                    if (r.Width > 0 && r.Height > 0)
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        Color tint = en.Danger ? Color.FromArgb(52, 255, 69, 58) : Color.FromArgb(40, 0, 96, 200);
-                        using (GraphicsPath path = RoundedRect(r, S(7)))
-                        using (SolidBrush b = new SolidBrush(tint))
-                        {
-                            g.FillPath(b, path);
-                        }
-                        g.SmoothingMode = SmoothingMode.None;
-                    }
-                }
+                DrawHoverPill(g, active);
 
                 // 分隔线
                 int lineH = Math.Max(1, (int)Math.Round(_scale));
@@ -460,42 +472,124 @@ namespace WxxyClient
             return bmp;
         }
 
+        private byte[] EnsureBaseTint(int w, int h)
+        {
+            if (_baseTint != null && _baseTintW == w && _baseTintH == h) return _baseTint;
+            using (Bitmap bmp = BuildGlassTint(w, h, -1))
+            {
+                BitmapData data = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    byte[] bytes = new byte[w * h * 4];
+                    for (int y = 0; y < h; y++)
+                    {
+                        IntPtr src = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
+                        Marshal.Copy(src, bytes, y * w * 4, w * 4);
+                    }
+                    _baseTint = bytes;
+                    _baseTintW = w;
+                    _baseTintH = h;
+                    return _baseTint;
+                }
+                finally
+                {
+                    bmp.UnlockBits(data);
+                }
+            }
+        }
+
+        private void PaintGlassFrame(Graphics target, int active)
+        {
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            if (w <= 0 || h <= 0) return;
+
+            IntPtr hdcDst = IntPtr.Zero;
+            IntPtr hdcMem = IntPtr.Zero;
+            IntPtr dib = IntPtr.Zero;
+            IntPtr oldBmp = IntPtr.Zero;
+            Bitmap frame = null;
+            try
+            {
+                hdcDst = target.GetHdc();
+                hdcMem = CreateCompatibleDC(hdcDst);
+                BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
+                bi.biSize = Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bi.biWidth = w;
+                bi.biHeight = -h;
+                bi.biPlanes = 1;
+                bi.biBitCount = 32;
+                IntPtr bits;
+                dib = CreateDIBSection(hdcMem, ref bi, 0, out bits, IntPtr.Zero, 0);
+                if (dib == IntPtr.Zero || hdcMem == IntPtr.Zero || bits == IntPtr.Zero) return;
+                oldBmp = SelectObject(hdcMem, dib);
+
+                byte[] baseTint = EnsureBaseTint(w, h);
+                Marshal.Copy(baseTint, 0, bits, baseTint.Length);
+
+                if (active >= 0)
+                {
+                    frame = new Bitmap(w, h, w * 4, PixelFormat.Format32bppPArgb, bits);
+                    using (Graphics fg = Graphics.FromImage(frame))
+                    {
+                        DrawHoverPill(fg, active);
+                    }
+                    frame.Dispose();
+                    frame = null;
+                }
+
+                DrawGlassContents(hdcMem, active);
+
+                BitBlt(hdcDst, 0, 0, w, h, hdcMem, 0, 0, 0x00CC0020); // SRCCOPY：整帧一次提交，保留每像素 alpha
+            }
+            finally
+            {
+                if (frame != null) frame.Dispose();
+                if (hdcMem != IntPtr.Zero && oldBmp != IntPtr.Zero) SelectObject(hdcMem, oldBmp);
+                if (dib != IntPtr.Zero) DeleteObject(dib);
+                if (hdcMem != IntPtr.Zero) DeleteDC(hdcMem);
+                if (hdcDst != IntPtr.Zero) target.ReleaseHdc(hdcDst);
+            }
+        }
+
+        private void DrawGlassContents(IntPtr hdc, int active)
+        {
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                Entry en = _entries[i];
+                if (en.IsSeparator) continue;
+                if (en.IsStatus)
+                {
+                    Rectangle d = new Rectangle(S(12), en.Bounds.Y, S(20), en.Bounds.Height);
+                    DrawGlassTextHdc(hdc, "●", _fontStatus, en.Dot, d,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                    Rectangle tr = new Rectangle(S(34), en.Bounds.Y, en.Bounds.Width - S(34) - S(14), en.Bounds.Height);
+                    DrawGlassTextHdc(hdc, en.Text, _fontStatus, Palette.Muted, tr,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                        TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    continue;
+                }
+                Color fore = en.Danger && i == active ? Palette.RedText : Palette.Ink;
+                Rectangle textRect = new Rectangle(S(18), en.Bounds.Y, en.Bounds.Width - S(18) - S(36), en.Bounds.Height);
+                DrawGlassTextHdc(hdc, en.Text, en.Bold ? _fontBold : _font, fore, textRect,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (en.Check)
+                {
+                    Rectangle ck = new Rectangle(en.Bounds.Width - S(36), en.Bounds.Y, S(22), en.Bounds.Height);
+                    DrawGlassTextHdc(hdc, "✓", _fontBold, Palette.Accent, ck,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                }
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             int active = _hover >= 0 ? _hover : _keySel;
             if (_glassApplied && ClientSize.Width > 0 && ClientSize.Height > 0)
             {
-                using (Bitmap tint = BuildGlassTint(ClientSize.Width, ClientSize.Height, active))
-                {
-                    BlendOverlay(g, tint, 0, 0);
-                }
-                // 文字与状态点 / 对勾最后用 DrawThemeTextEx 绘制，保持清晰。
-                for (int i = 0; i < _entries.Count; i++)
-                {
-                    Entry en = _entries[i];
-                    if (en.IsSeparator) continue;
-                    if (en.IsStatus)
-                    {
-                        DrawDot(g, en.Bounds, en.Dot);
-                        Rectangle tr = new Rectangle(S(34), en.Bounds.Y, en.Bounds.Width - S(34) - S(14), en.Bounds.Height);
-                        DrawGlassText(g, en.Text, _fontStatus, Palette.Muted, tr,
-                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                        continue;
-                    }
-                    Color fore = en.Danger && i == active ? Palette.RedText : Palette.Ink;
-                    Rectangle textRect = new Rectangle(S(18), en.Bounds.Y, en.Bounds.Width - S(18) - S(36), en.Bounds.Height);
-                    DrawGlassText(g, en.Text, en.Bold ? _fontBold : _font, fore, textRect,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                        TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-                    if (en.Check)
-                    {
-                        Rectangle ck = new Rectangle(en.Bounds.Width - S(36), en.Bounds.Y, S(22), en.Bounds.Height);
-                        DrawGlassText(g, "✓", _fontBold, Palette.Accent, ck,
-                            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                    }
-                }
+                PaintGlassFrame(g, active);
                 return;
             }
             PaintSurface(g, active);
@@ -599,6 +693,9 @@ namespace WxxyClient
                 }
                 // 字体由 UiFonts 缓存统一管理，这里不释放。
                 _font = null; _fontBold = null; _fontStatus = null;
+                _baseTint = null;
+                _baseTintW = 0;
+                _baseTintH = 0;
             }
             base.Dispose(disposing);
         }
@@ -648,6 +745,7 @@ namespace WxxyClient
         [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
         [DllImport("gdi32.dll")] private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
+        [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
         [DllImport("msimg32.dll")] private static extern bool AlphaBlend(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, BLENDFUNCTION blend);
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern IntPtr OpenThemeData(IntPtr hwnd, string pszClassList);
         [DllImport("uxtheme.dll")] private static extern int CloseThemeData(IntPtr hTheme);
@@ -655,6 +753,36 @@ namespace WxxyClient
 
         private const int DTT_TEXTCOLOR = 0x00000001;
         private const int DTT_COMPOSITED = 0x00002000;
+
+        private void DrawGlassTextHdc(IntPtr hdc, string text, Font font, Color color, Rectangle rect, TextFormatFlags flags)
+        {
+            if (hdc == IntPtr.Zero || string.IsNullOrEmpty(text) || rect.Width <= 0 || rect.Height <= 0 || font == null) return;
+            IntPtr hFont = IntPtr.Zero;
+            IntPtr oldFont = IntPtr.Zero;
+            try
+            {
+                if (_theme == IntPtr.Zero && IsHandleCreated) _theme = OpenThemeData(Handle, "WINDOW");
+                if (_theme == IntPtr.Zero) return;
+                hFont = font.ToHfont();
+                oldFont = SelectObject(hdc, hFont);
+                RECT32 rc = new RECT32();
+                rc.Left = rect.X;
+                rc.Top = rect.Y;
+                rc.Right = rect.Right;
+                rc.Bottom = rect.Bottom;
+                DTTOPTS opt = new DTTOPTS();
+                opt.dwSize = Marshal.SizeOf(typeof(DTTOPTS));
+                opt.dwFlags = DTT_TEXTCOLOR | DTT_COMPOSITED;
+                opt.crText = color.R | (color.G << 8) | (color.B << 16);
+                DrawThemeTextEx(_theme, hdc, 0, 0, text, text.Length, (uint)flags, ref rc, ref opt);
+            }
+            catch { }
+            finally
+            {
+                if (oldFont != IntPtr.Zero) SelectObject(hdc, oldFont);
+                if (hFont != IntPtr.Zero) DeleteObject(hFont);
+            }
+        }
 
         private void DrawGlassText(Graphics target, string text, Font font, Color color, Rectangle rect, TextFormatFlags flags)
         {
