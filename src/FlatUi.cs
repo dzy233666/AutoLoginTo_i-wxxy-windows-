@@ -51,20 +51,21 @@ namespace WxxyClient
     }
 
     /// <summary>
-    /// 衬线字体：fonts\Newsreader-Regular.ttf / Newsreader-Bold.ttf（Newsreader 衬线，附带 Noto Serif SC 的中文衬线字形，
-    /// 因为 Newsreader 本身没有中文）。
-    /// GDI+ 通过 PrivateFontCollection 使用；GDI（DrawThemeTextEx 玻璃标题、原生 TextBox）通过 AddFontResourceEx(FR_PRIVATE) 使用。
-    /// 字体文件缺失时回退到 Microsoft YaHei UI。
+    /// 衬线字体：fonts\Newsreader-Regular.ttf / Newsreader-Bold.ttf（Newsreader 衬线 + Noto Serif SC 中文衬线子集）。
+    /// GDI+ 通过 PrivateFontCollection 使用；GDI（DrawThemeTextEx 玻璃标题、原生输入框）通过 AddFontResourceEx(FR_PRIVATE) 使用。
+    /// 字体对象按 (unit, size, style) 复用缓存；窗口全部关闭回托盘时可调用 ReleaseAll() 释放私有字体与缓存以降低常驻内存。
     /// </summary>
     internal static class UiFonts
     {
         private const uint FR_PRIVATE = 0x10;
         private static readonly object _lock = new object();
         private static bool _loaded;
+        private static bool _exitHooked;
         private static PrivateFontCollection _private;
         private static FontFamily _serif;
         private static FontFamily _serifBold;
         private static readonly System.Collections.Generic.List<string> _gdiFiles = new System.Collections.Generic.List<string>();
+        private static readonly System.Collections.Generic.Dictionary<string, Font> _cache = new System.Collections.Generic.Dictionary<string, Font>();
 
         [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern int AddFontResourceEx(string lpszFilename, uint fl, IntPtr pdv);
@@ -128,15 +129,22 @@ namespace WxxyClient
                     if (hasBold) pfc.AddFontFile(bold);
                     FontFamily reg = FindFamily(pfc, "Newsreader", FontStyle.Regular);
                     if (reg == null && pfc.Families.Length > 0) reg = pfc.Families[0];
-                    if (reg == null) return;
+                    if (reg == null)
+                    {
+                        pfc.Dispose();
+                        return;
+                    }
                     _private = pfc;
                     _serif = reg;
                     _serifBold = hasBold ? FindFamily(pfc, "Newsreader", FontStyle.Bold) : null;
 
-                    // 让 GDI 也能按字体名找到它（仅本进程可见）。
                     if (AddFontResourceEx(regular, FR_PRIVATE, IntPtr.Zero) > 0) _gdiFiles.Add(regular);
                     if (hasBold && AddFontResourceEx(bold, FR_PRIVATE, IntPtr.Zero) > 0) _gdiFiles.Add(bold);
-                    AppDomain.CurrentDomain.ProcessExit += delegate { Unload(); };
+                    if (!_exitHooked)
+                    {
+                        _exitHooked = true;
+                        AppDomain.CurrentDomain.ProcessExit += delegate { ReleaseAll(); };
+                    }
                 }
                 catch
                 {
@@ -148,13 +156,31 @@ namespace WxxyClient
 
         public static void Unload()
         {
+            ReleaseAll();
+        }
+
+        public static void ReleaseAll()
+        {
             lock (_lock)
             {
+                foreach (Font f in _cache.Values)
+                {
+                    try { f.Dispose(); } catch { }
+                }
+                _cache.Clear();
+                _serif = null;
+                _serifBold = null;
+                if (_private != null)
+                {
+                    try { _private.Dispose(); } catch { }
+                    _private = null;
+                }
                 foreach (string f in _gdiFiles)
                 {
                     try { RemoveFontResourceEx(f, FR_PRIVATE, IntPtr.Zero); } catch { }
                 }
                 _gdiFiles.Clear();
+                _loaded = false;
             }
         }
 
@@ -166,26 +192,38 @@ namespace WxxyClient
         private static Font Make(float size, FontStyle style, GraphicsUnit unit)
         {
             EnsureLoaded();
-            if (_serif != null)
+            string key = ((int)unit).ToString() + ":" + Math.Round(size, 3).ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + ((int)style).ToString();
+            lock (_lock)
             {
-                try
+                Font cached;
+                if (_cache.TryGetValue(key, out cached)) return cached;
+
+                Font created = null;
+                if (_serif != null)
                 {
-                    bool bold = (style & FontStyle.Bold) != 0;
-                    FontFamily fam = bold && _serifBold != null ? _serifBold : _serif;
-                    FontStyle use = style;
-                    if (!fam.IsStyleAvailable(use))
+                    try
                     {
-                        // 单独的粗体文件本身是 Regular 样式：去掉 Bold 标志，避免 GDI+ 再描粗一次。
-                        if (bold && fam == _serifBold) use &= ~FontStyle.Bold;
-                        if (!fam.IsStyleAvailable(use)) use = FontStyle.Regular;
+                        bool bold = (style & FontStyle.Bold) != 0;
+                        FontFamily fam = bold && _serifBold != null ? _serifBold : _serif;
+                        FontStyle use = style;
+                        if (!fam.IsStyleAvailable(use))
+                        {
+                            if (bold && fam == _serifBold) use &= ~FontStyle.Bold;
+                            if (!fam.IsStyleAvailable(use)) use = FontStyle.Regular;
+                        }
+                        created = new Font(fam, size, use, unit);
                     }
-                    return new Font(fam, size, use, unit);
+                    catch { created = null; }
                 }
-                catch { }
+                if (created == null)
+                {
+                    string fallback = Has("Microsoft YaHei UI") ? "Microsoft YaHei UI" : FontFamily.GenericSansSerif.Name;
+                    try { created = new Font(fallback, size, style, unit); }
+                    catch { created = new Font(FontFamily.GenericSansSerif, size, style, unit); }
+                }
+                _cache[key] = created;
+                return created;
             }
-            string fallback = Has("Microsoft YaHei UI") ? "Microsoft YaHei UI" : FontFamily.GenericSansSerif.Name;
-            try { return new Font(fallback, size, style, unit); }
-            catch { return new Font(FontFamily.GenericSansSerif, size, style, unit); }
         }
 
         public static Font Get(float size, FontStyle style)
@@ -430,7 +468,7 @@ namespace WxxyClient
                 TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
             if (!glassParent)
             {
-                using (Bitmap bmp = OpaqueText.Create(Width, Height, parentBack))
+                Bitmap bmp = OpaqueText.AcquireScratch(Width, Height, parentBack);
                 using (Graphics bg = Graphics.FromImage(bmp))
                 {
                     bg.SmoothingMode = SmoothingMode.AntiAlias;
@@ -441,8 +479,8 @@ namespace WxxyClient
                         using (Pen pen = new Pen(_curBorder, Math.Max(1f, s))) bg.DrawPath(pen, path);
                     }
                     OpaqueText.DrawTextOn(bg, Text, Font, new Rectangle(padX, 0, Math.Max(0, Width - padX * 2), Height), _curFore, btnFlags);
-                    OpaqueText.Blit(g, bmp, 0, 0);
                 }
+                OpaqueText.BlitRect(g, bmp, 0, 0, Width, Height);
             }
             else
             {
@@ -633,6 +671,10 @@ namespace WxxyClient
 
         private Font _titleFont, _detailFont, _metaFont, _badgeFont;
         private float _fontScale = -1f;
+        private float _dpiScale = 1f;
+        private int _regionW, _regionH;
+        private float _regionScale = -1f;
+        private Bitmap _buffer;
 
         public StatusPanel()
         {
@@ -642,12 +684,29 @@ namespace WxxyClient
             Resize += delegate { ApplyStatusRegion(); };
         }
 
+        public void SetDpiScale(float scale)
+        {
+            if (scale > 0f) _dpiScale = scale;
+            ApplyStatusRegion();
+        }
+
+        public void ReleaseBuffer()
+        {
+            if (_buffer != null)
+            {
+                try { _buffer.Dispose(); } catch { }
+                _buffer = null;
+            }
+        }
+
         private void ApplyStatusRegion()
         {
             if (Width <= 2 || Height <= 2) return;
-            float scale = 1f;
-            try { using (Graphics gg = CreateGraphics()) scale = gg.DpiX / 96f; } catch { }
-            if (scale <= 0f) scale = 1f;
+            float scale = _dpiScale > 0f ? _dpiScale : 1f;
+            if (_regionW == Width && _regionH == Height && Math.Abs(_regionScale - scale) < 0.001f) return;
+            _regionW = Width;
+            _regionH = Height;
+            _regionScale = scale;
             using (GraphicsPath path = RoundedRect(new RectangleF(0, 0, Width, Height), 18f * scale))
             {
                 Region old = Region;
@@ -719,26 +778,24 @@ namespace WxxyClient
         private void EnsureFonts(float s)
         {
             if (_titleFont != null && Math.Abs(_fontScale - s) < 0.001f) return;
-            DisposeFonts();
             _fontScale = s;
-            _titleFont = UiFonts.GetDisplay(28f, FontStyle.Bold, s);
-            _detailFont = UiFonts.GetDisplay(13.5f, FontStyle.Regular, s);
-            _metaFont = UiFonts.GetDisplay(12.5f, FontStyle.Regular, s);
-            _badgeFont = UiFonts.GetDisplay(12f, FontStyle.Bold, s);
-        }
-
-        private void DisposeFonts()
-        {
-            if (_titleFont != null) { _titleFont.Dispose(); _titleFont = null; }
-            if (_detailFont != null) { _detailFont.Dispose(); _detailFont = null; }
-            if (_metaFont != null) { _metaFont.Dispose(); _metaFont = null; }
-            if (_badgeFont != null) { _badgeFont.Dispose(); _badgeFont = null; }
-            _fontScale = -1f;
+            _titleFont = UiFonts.GetDisplay(30f, FontStyle.Bold, s);
+            _detailFont = UiFonts.GetDisplay(15f, FontStyle.Regular, s);
+            _metaFont = UiFonts.GetDisplay(13.5f, FontStyle.Regular, s);
+            _badgeFont = UiFonts.GetDisplay(13.5f, FontStyle.Bold, s);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) DisposeFonts();
+            if (disposing)
+            {
+                _titleFont = null;
+                _detailFont = null;
+                _metaFont = null;
+                _badgeFont = null;
+                _fontScale = -1f;
+                ReleaseBuffer();
+            }
             base.Dispose(disposing);
         }
 
@@ -761,97 +818,140 @@ namespace WxxyClient
             return path;
         }
 
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // 整卡由 OnPaint 一次性绘制到 24bpp 缓存并贴图，避免背景擦除闪烁。
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
-            Graphics g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            g.Clear(BackColor);
-
-            float s = g.DpiX / 96f;
+            if (Width <= 0 || Height <= 0) return;
+            float s = e.Graphics.DpiX / 96f;
             if (s <= 0f) s = 1f;
+            if (Math.Abs(_dpiScale - s) > 0.001f)
+            {
+                _dpiScale = s;
+                ApplyStatusRegion();
+            }
             EnsureFonts(s);
 
-            RectangleF card = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
-            using (GraphicsPath path = RoundedRect(card, 18f * s))
-            using (SolidBrush b = new SolidBrush(Palette.Card))
-            using (Pen p = new Pen(Palette.Line, 1f))
+            if (_buffer == null || _buffer.Width != Width || _buffer.Height != Height)
             {
-                g.FillPath(b, path);
-                g.DrawPath(p, path);
+                ReleaseBuffer();
+                _buffer = new Bitmap(Width, Height, PixelFormat.Format24bppRgb);
             }
 
-            float padX = 20f * s;
-
-            // 状态胶囊
-            float badgeH = 22f * s;
-            float badgeY = 16f * s;
-            float dotSize = 7f * s;
-            SizeF bs = g.MeasureString(_badge, _badgeFont, 1000, StringFormat.GenericTypographic);
-            float badgeW = bs.Width + dotSize + 8f * s + 20f * s;
-            RectangleF badge = new RectangleF(padX, badgeY, badgeW, badgeH);
-            using (GraphicsPath path = RoundedRect(badge, badgeH / 2f))
-            using (SolidBrush b = new SolidBrush(_badgeBack))
+            using (Graphics g = Graphics.FromImage(_buffer))
             {
-                g.FillPath(b, path);
-            }
-            using (SolidBrush b = new SolidBrush(_dot))
-            {
-                g.FillEllipse(b, badge.X + 10f * s, badge.Y + (badgeH - dotSize) / 2f, dotSize, dotSize);
-            }
-            DrawText(g, _badge, _badgeFont, _badgeFore,
-                new RectangleF(badge.X + 10f * s + dotSize + 6f * s, badge.Y, bs.Width + 4f * s, badgeH), StringAlignment.Near, _badgeBack);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.Clear(Color.FromArgb(255, Palette.Card.R, Palette.Card.G, Palette.Card.B));
 
-            // 大标题 + 说明（自上而下排列，避免与元数据重叠）
-            float titleY = badgeY + badgeH + 8f * s;
-            float titleH = 38f * s;
-            float detailY = titleY + titleH;
-            float detailH = 20f * s;
-            DrawText(g, _title, _titleFont, Palette.Ink,
-                new RectangleF(padX, titleY, Math.Max(10f, Width - padX * 2f), titleH), StringAlignment.Near);
-            DrawText(g, _detail, _detailFont, Palette.Muted,
-                new RectangleF(padX, detailY, Math.Max(10f, Width - padX * 2f), detailH), StringAlignment.Near);
+                RectangleF card = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
+                using (GraphicsPath path = RoundedRect(card, 18f * s))
+                using (Pen p = new Pen(Palette.Line, 1f))
+                {
+                    g.DrawPath(p, path);
+                }
 
-            // 元数据
-            float metaY = detailY + detailH + 14f * s;
-            using (Pen p = new Pen(Palette.Hairline, 1f))
-            {
-                g.DrawLine(p, padX, metaY - 4f * s, Width - padX, metaY - 4f * s);
+                float padX = 20f * s;
+
+                // 状态胶囊
+                float badgeH = 24f * s;
+                float badgeY = 16f * s;
+                float dotSize = 7f * s;
+                SizeF bs = g.MeasureString(_badge, _badgeFont, 1000, StringFormat.GenericTypographic);
+                float badgeW = bs.Width + dotSize + 8f * s + 20f * s;
+                RectangleF badge = new RectangleF(padX, badgeY, badgeW, badgeH);
+                using (GraphicsPath path = RoundedRect(badge, badgeH / 2f))
+                using (SolidBrush b = new SolidBrush(_badgeBack))
+                {
+                    g.FillPath(b, path);
+                }
+                using (SolidBrush b = new SolidBrush(_dot))
+                {
+                    g.FillEllipse(b, badge.X + 10f * s, badge.Y + (badgeH - dotSize) / 2f, dotSize, dotSize);
+                }
+                DrawTextOn(g, _badge, _badgeFont, _badgeFore,
+                    new RectangleF(badge.X + 10f * s + dotSize + 6f * s, badge.Y, bs.Width + 6f * s, badgeH), StringAlignment.Near);
+
+                // 大标题 + 说明
+                float titleY = badgeY + badgeH + 8f * s;
+                float titleH = 42f * s;
+                float detailY = titleY + titleH;
+                float detailH = 22f * s;
+                DrawTextOn(g, _title, _titleFont, Palette.Ink,
+                    new RectangleF(padX, titleY, Math.Max(10f, Width - padX * 2f), titleH), StringAlignment.Near);
+                DrawTextOn(g, _detail, _detailFont, Palette.Muted,
+                    new RectangleF(padX, detailY, Math.Max(10f, Width - padX * 2f), detailH), StringAlignment.Near);
+
+                // 元数据
+                float metaY = detailY + detailH + 14f * s;
+                using (Pen p = new Pen(Palette.Hairline, 1f))
+                {
+                    g.DrawLine(p, padX, metaY - 4f * s, Width - padX, metaY - 4f * s);
+                }
+                string meta = "IP " + _ip + "   ·   上次检测 " + _lastCheck + "   ·   上次登录 " + _lastLogin;
+                DrawTextOn(g, meta, _metaFont, Palette.Muted,
+                    new RectangleF(padX, metaY, Math.Max(10f, Width - padX * 2f), 26f * s), StringAlignment.Near);
             }
-            string meta = "IP " + _ip + "   ·   上次检测 " + _lastCheck + "   ·   上次登录 " + _lastLogin;
-            DrawText(g, meta, _metaFont, Palette.Muted,
-                new RectangleF(padX, metaY, Math.Max(10f, Width - padX * 2f), 24f * s), StringAlignment.Near);
+
+            OpaqueText.Blit(e.Graphics, _buffer, 0, 0);
         }
 
-        private static void DrawText(Graphics g, string text, Font font, Color color,
+        private static void DrawTextOn(Graphics g, string text, Font font, Color color,
             RectangleF rect, StringAlignment align)
         {
-            DrawText(g, text, font, color, rect, align, Palette.Card);
-        }
-
-        private static void DrawText(Graphics g, string text, Font font, Color color,
-            RectangleF rect, StringAlignment align, Color back)
-        {
-            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-            flags |= align == StringAlignment.Center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left;
             Rectangle box = Rectangle.Round(rect);
             if (box.Width <= 0 || box.Height <= 0) return;
-            if (back.A < 255) back = Palette.Card;
-            OpaqueText.Draw(g, box, back, text, font, color, flags);
+            TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            if (align == StringAlignment.Center) flags |= TextFormatFlags.HorizontalCenter;
+            else flags |= TextFormatFlags.Left;
+            OpaqueText.DrawTextOn(g, text, font, box, color, flags);
         }
     }
 
     internal static class OpaqueText
     {
+        private static Bitmap _scratch;
+
         public static Bitmap Create(int width, int height, Color back)
         {
-            Bitmap bmp = new Bitmap(Math.Max(1, width), Math.Max(1, height), System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+            Bitmap bmp = new Bitmap(Math.Max(1, width), Math.Max(1, height), PixelFormat.Format24bppRgb);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.Clear(Color.FromArgb(255, back.R, back.G, back.B));
             }
             return bmp;
+        }
+
+        public static Bitmap AcquireScratch(int width, int height, Color back)
+        {
+            int w = Math.Max(1, width);
+            int h = Math.Max(1, height);
+            if (_scratch == null || _scratch.Width < w || _scratch.Height < h)
+            {
+                int nw = _scratch == null ? w : Math.Max(_scratch.Width, w);
+                int nh = _scratch == null ? h : Math.Max(_scratch.Height, h);
+                ReleaseScratch();
+                _scratch = new Bitmap(nw, nh, PixelFormat.Format24bppRgb);
+            }
+            using (Graphics g = Graphics.FromImage(_scratch))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(255, back.R, back.G, back.B)))
+            {
+                g.FillRectangle(b, 0, 0, w, h);
+            }
+            return _scratch;
+        }
+
+        public static void ReleaseScratch()
+        {
+            if (_scratch != null)
+            {
+                try { _scratch.Dispose(); } catch { }
+                _scratch = null;
+            }
         }
 
         public static void Blit(Graphics dest, Bitmap bmp, int x, int y)
@@ -862,13 +962,18 @@ namespace WxxyClient
             dest.CompositingMode = old;
         }
 
+        public static void BlitRect(Graphics dest, Bitmap bmp, int x, int y, int width, int height)
+        {
+            CompositingMode old = dest.CompositingMode;
+            dest.CompositingMode = CompositingMode.SourceCopy;
+            dest.DrawImage(bmp, new Rectangle(x, y, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            dest.CompositingMode = old;
+        }
 
         public static void DrawTextOn(Graphics g, string text, Font font, Rectangle bounds, Color fore, TextFormatFlags flags)
         {
             Color ink = Color.FromArgb(255, fore.R, fore.G, fore.B);
-            // TextRenderer 在 24bpp 位图上会把中文笔画画粘、画出横线。
-            // 24bpp 不透明底上改用 GDI+ ClearTypeGridFit，中英文都清楚，且不会把 alpha 写成 0。
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             using (SolidBrush b = new SolidBrush(ink))
             using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
@@ -883,12 +988,12 @@ namespace WxxyClient
         public static void Draw(Graphics dest, Rectangle bounds, Color back, string text, Font font, Color fore, TextFormatFlags flags)
         {
             if (bounds.Width <= 0 || bounds.Height <= 0) return;
-            using (Bitmap bmp = Create(bounds.Width, bounds.Height, back))
+            Bitmap bmp = AcquireScratch(bounds.Width, bounds.Height, back);
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 DrawTextOn(g, text, font, new Rectangle(0, 0, bounds.Width, bounds.Height), fore, flags);
-                Blit(dest, bmp, bounds.X, bounds.Y);
             }
+            BlitRect(dest, bmp, bounds.X, bounds.Y, bounds.Width, bounds.Height);
         }
     }
 }

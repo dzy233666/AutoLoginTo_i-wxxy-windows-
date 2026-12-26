@@ -123,11 +123,43 @@ namespace WxxyClient
             return _log.Tail(count);
         }
 
+        private System.Windows.Forms.Timer _trimTimer;
+
+        private void ScheduleTrayTrim()
+        {
+            if (_trimTimer == null)
+            {
+                _trimTimer = new System.Windows.Forms.Timer();
+                _trimTimer.Interval = 200;
+                _trimTimer.Tick += delegate
+                {
+                    _trimTimer.Stop();
+                    bool mainOpen = _form != null && !_form.IsDisposed;
+                    bool speedOpen = _speedForm != null && !_speedForm.IsDisposed;
+                    if (!mainOpen && !speedOpen)
+                    {
+                        OpaqueText.ReleaseScratch();
+                        UiFonts.ReleaseAll();
+                    }
+                    MemoryTrim.Run();
+                };
+            }
+            _trimTimer.Stop();
+            _trimTimer.Start();
+        }
+
         public void ShowSettings()
         {
+            if (_trimTimer != null) _trimTimer.Stop();
             if (_form == null || _form.IsDisposed)
             {
-                _form = new MainForm(this);
+                MainForm mf = new MainForm(this);
+                _form = mf;
+                mf.FormClosed += delegate
+                {
+                    if (object.ReferenceEquals(_form, mf)) _form = null;
+                    ScheduleTrayTrim();
+                };
             }
             if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
             _form.Show();
@@ -164,6 +196,7 @@ namespace WxxyClient
             f.FormClosed += delegate
             {
                 if (object.ReferenceEquals(_speedForm, f)) _speedForm = null;
+                ScheduleTrayTrim();
             };
             f.Activate();
             f.BringToFront();
@@ -429,7 +462,7 @@ namespace WxxyClient
             }
             if (_autoStartItem != null) _autoStartItem.Checked = _autoStart;
 
-            if (_form != null && !_form.IsDisposed && _form.Visible)
+            if (_form != null && !_form.IsDisposed && _form.Visible && !_form.IsInSizeMove)
             {
                 _form.UpdateStatus(st, Paused);
                 _form.RefreshLog(false);
@@ -586,6 +619,7 @@ namespace WxxyClient
             {
                 try { if (_speedTimer != null) { _speedTimer.Stop(); _speedTimer.Dispose(); } } catch { }
                 try { _uiTimer.Stop(); _uiTimer.Dispose(); } catch { }
+                try { if (_trimTimer != null) { _trimTimer.Stop(); _trimTimer.Dispose(); } } catch { }
                 StopMonitor();
                 try { if (_speedForm != null && !_speedForm.IsDisposed) _speedForm.Dispose(); } catch { }
                 try { _tray.Visible = false; _tray.Dispose(); } catch { }

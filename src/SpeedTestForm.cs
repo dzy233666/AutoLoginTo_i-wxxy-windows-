@@ -71,16 +71,16 @@ namespace WxxyClient
             StartPosition = FormStartPosition.CenterParent;
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Palette.White;
-            Font = UIFont(12F, FontStyle.Regular);
+            Font = UIFont(12.75F, FontStyle.Regular);
             ClientSize = new Size(S(560), S(400));
             KeyPreview = true;
             try { Icon = AppIcon.GetAppIcon(); } catch { }
 
-            _lblTitle = CreateAutoLabel("一键测速", 18F, FontStyle.Bold, Palette.Black, Palette.White);
+            _lblTitle = CreateAutoLabel("一键测速", 19F, FontStyle.Bold, Palette.Black, Palette.White);
             Controls.Add(_lblTitle);
             _lblTitle.Location = new Point(S(28), S(18));
 
-            _lblHint = CreateAutoLabel("下载测速 · 最多 5 秒 / 80 MB", 11.5F, FontStyle.Regular, Palette.Black, Palette.White);
+            _lblHint = CreateAutoLabel("下载测速 · 最多 5 秒 / 80 MB", 12.25F, FontStyle.Regular, Palette.Black, Palette.White);
             Controls.Add(_lblHint);
             _lblHint.Location = new Point(S(560 - 28) - _lblHint.Width,
                 S(18) + Math.Max(0, (_lblTitle.Height - _lblHint.Height) / 2));
@@ -94,7 +94,7 @@ namespace WxxyClient
             _panelResult.BorderWidth = 0;
             Controls.Add(_panelResult);
 
-            _lblCaption = CreateAutoLabel("下载速度", 12F, FontStyle.Bold, Palette.Black, Palette.Mint);
+            _lblCaption = CreateAutoLabel("下载速度", 12.75F, FontStyle.Bold, Palette.Black, Palette.Mint);
             _lblCaption.Location = new Point(S(24), S(16));
             _panelResult.Controls.Add(_lblCaption);
 
@@ -102,22 +102,22 @@ namespace WxxyClient
             _lblSpeed.Location = new Point(S(24), S(34));
             _panelResult.Controls.Add(_lblSpeed);
 
-            _lblUnit = CreateAutoLabel("Mbps", 14F, FontStyle.Bold, Palette.Black, Palette.Mint);
+            _lblUnit = CreateAutoLabel("Mbps", 15F, FontStyle.Bold, Palette.Black, Palette.Mint);
             _panelResult.Controls.Add(_lblUnit);
 
-            _lblSub = CreateAutoLabel("≈ — MB/s", 12.5F, FontStyle.Bold, Palette.Black, Palette.Mint);
+            _lblSub = CreateAutoLabel("≈ — MB/s", 13.25F, FontStyle.Bold, Palette.Black, Palette.Mint);
             _lblSub.Location = new Point(S(26), S(122));
             _panelResult.Controls.Add(_lblSub);
 
-            _lblInfo1 = CreateAutoLabel("节点  —", 11F, FontStyle.Regular, Palette.Black, Palette.Mint);
+            _lblInfo1 = CreateAutoLabel("节点  —", 11.75F, FontStyle.Regular, Palette.Black, Palette.Mint);
             _lblInfo1.Location = new Point(S(306), S(34));
             _panelResult.Controls.Add(_lblInfo1);
 
-            _lblInfo2 = CreateAutoLabel("延迟  —", 11F, FontStyle.Regular, Palette.Black, Palette.Mint);
+            _lblInfo2 = CreateAutoLabel("延迟  —", 11.75F, FontStyle.Regular, Palette.Black, Palette.Mint);
             _lblInfo2.Location = new Point(S(306), S(70));
             _panelResult.Controls.Add(_lblInfo2);
 
-            _lblInfo3 = CreateAutoLabel("已用  0.0 MB", 11F, FontStyle.Regular, Palette.Black, Palette.Mint);
+            _lblInfo3 = CreateAutoLabel("已用  0.0 MB", 11.75F, FontStyle.Regular, Palette.Black, Palette.Mint);
             _lblInfo3.Location = new Point(S(306), S(106));
             _panelResult.Controls.Add(_lblInfo3);
 
@@ -126,14 +126,14 @@ namespace WxxyClient
             _progress.Size = new Size(S(504), S(12));
             Controls.Add(_progress);
 
-            _lblStatus = CreateAutoLabel("准备测速…", 11.5F, FontStyle.Regular, Palette.Black, Palette.White);
+            _lblStatus = CreateAutoLabel("准备测速…", 12.25F, FontStyle.Regular, Palette.Black, Palette.White);
             _lblStatus.Location = new Point(S(28), S(260));
             Controls.Add(_lblStatus);
 
             _btnTest = new FlatButton();
             _btnTest.Style = FlatButton.ButtonStyle.Primary;
             _btnTest.Text = "开始测速";
-            _btnTest.Font = UIFont(12.5F, FontStyle.Bold);
+            _btnTest.Font = UIFont(13.25F, FontStyle.Bold);
             _btnTest.Location = new Point(S(254), S(316));
             _btnTest.Size = new Size(S(156), S(46));
             _btnTest.Click += BtnTest_Click;
@@ -142,7 +142,7 @@ namespace WxxyClient
             _btnClose = new FlatButton();
             _btnClose.Style = FlatButton.ButtonStyle.Secondary;
             _btnClose.Text = "关闭";
-            _btnClose.Font = UIFont(12.5F, FontStyle.Bold);
+            _btnClose.Font = UIFont(13.25F, FontStyle.Bold);
             _btnClose.Location = new Point(S(422), S(316));
             _btnClose.Size = new Size(S(110), S(46));
             _btnClose.Click += BtnClose_Click;

@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AInput = AntdUI.Input;
@@ -48,13 +49,21 @@ namespace WxxyClient
         private LinkLabel _lnkCopy;
         private LinkLabel _lnkClear;
         private LinkLabel _lnkOpenLog;
-        private RichTextBox _txtLog;
         private Panel _logHost;
-        private Panel _logPaint;
+        private BufferedPanel _logPaint;
         private TableLayoutPanel _header;
+        private Font _logFont;
+        private Bitmap _logBuffer;
         private string[] _logLines = new string[0];
+        private readonly System.Collections.Generic.List<string> _logVisual = new System.Collections.Generic.List<string>();
+        private readonly System.Collections.Generic.List<Color> _logVisualColors = new System.Collections.Generic.List<Color>();
+        private int _logWrapWidth = -1;
+        private bool _logWrapDirty = true;
         private int _logScrollLine;
-        private bool _fittingLog;
+        private bool _inSizeMove;
+        private bool _pendingRefreshAfterMove;
+        private IntPtr _headerTheme = IntPtr.Zero;
+        public bool IsInSizeMove { get { return _inSizeMove; } }
 
         private Timer _savedTimer;
         private long _lastLogVersion = -1;
@@ -106,21 +115,21 @@ namespace WxxyClient
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
             MinimizeBox = true;
-            ClientSize = new Size(S(520), S(680));
+            ClientSize = new Size(S(540), S(700));
             BackColor = Color.Black;
-            Font = UIFont(9.5F, FontStyle.Regular);
+            Font = UIFont(10.5F, FontStyle.Regular);
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
             try { Icon = AppIcon.GetAppIcon(); } catch { }
 
-            _root = new TableLayoutPanel();
+            _root = new BufferedTableLayoutPanel();
             _root.Dock = DockStyle.Fill;
             _root.BackColor = Color.Black;
             _root.ColumnCount = 1;
             _root.RowCount = 4;
             _root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 标题
-            _root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(156))); // 状态主卡片
+            _root.RowStyles.Add(new RowStyle(SizeType.Absolute, S(164))); // 状态主卡片
             _root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 账号配置
             _root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 日志
             Controls.Add(_root);
@@ -140,21 +149,21 @@ namespace WxxyClient
             header.Paint += Header_Paint;
             header.Margin = new Padding(S(4), 0, S(4), S(14));
 
-            _lblHeaderTitle = CreateLabel("校园网助手", 17F, FontStyle.Bold, Palette.Ink);
+            _lblHeaderTitle = CreateLabel("校园网助手", 18F, FontStyle.Bold, Palette.Ink);
             _lblHeaderTitle.Visible = false;
             _lblHeaderTitle.Anchor = AnchorStyles.Left;
             _lblHeaderTitle.Margin = new Padding(0, 0, S(10), 0);
             header.Controls.Add(_lblHeaderTitle, 0, 0);
 
-            _lblHeaderHint = CreateLabel("关闭窗口会隐藏到托盘", 9F, FontStyle.Regular, Palette.Caption);
+            _lblHeaderHint = CreateLabel("关闭窗口会隐藏到托盘", 10F, FontStyle.Regular, Palette.Caption);
             _lblHeaderHint.Visible = false;
             _lblHeaderHint.Anchor = AnchorStyles.Left;
             _lblHeaderHint.AutoEllipsis = true;
             _lblHeaderHint.Margin = new Padding(0, S(4), S(8), 0);
             header.Controls.Add(_lblHeaderHint, 1, 0);
 
-            _btnSpeed = CreateButton("一键测速", FlatButton.ButtonStyle.Secondary, 9F);
-            _btnSpeed.Size = new Size(S(88), S(30));
+            _btnSpeed = CreateButton("一键测速", FlatButton.ButtonStyle.Secondary, 10F);
+            _btnSpeed.Size = new Size(S(96), S(32));
             _btnSpeed.Anchor = AnchorStyles.Right;
             _btnSpeed.Margin = new Padding(0);
             _btnSpeed.TabIndex = 11;
@@ -190,16 +199,16 @@ namespace WxxyClient
             _accountGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(84)));
             for (int i = 0; i < 6; i++) _accountGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            _lblAccountTitle = CreateLabel("账号配置", 12F, FontStyle.Bold, Palette.Ink);
+            _lblAccountTitle = CreateLabel("账号配置", 13F, FontStyle.Bold, Palette.Ink);
             _lblAccountTitle.Margin = new Padding(0, 0, 0, S(8));
             _accountGrid.Controls.Add(_lblAccountTitle, 0, 0);
             _accountGrid.SetColumnSpan(_lblAccountTitle, 4);
 
-            _lblOperator = CreateLabel("运营商", 9F, FontStyle.Regular, Palette.Muted);
+            _lblOperator = CreateLabel("运营商", 10F, FontStyle.Regular, Palette.Muted);
             _lblOperator.Margin = new Padding(0, 0, 0, S(4));
             _accountGrid.Controls.Add(_lblOperator, 0, 1);
 
-            _lblAccount = CreateLabel("学号", 9F, FontStyle.Regular, Palette.Muted);
+            _lblAccount = CreateLabel("学号", 10F, FontStyle.Regular, Palette.Muted);
             _lblAccount.Margin = new Padding(0, 0, 0, S(4));
             _accountGrid.Controls.Add(_lblAccount, 2, 1);
             _accountGrid.SetColumnSpan(_lblAccount, 2);
@@ -213,7 +222,7 @@ namespace WxxyClient
             _cmbOperator.SelectedIndex = 0;
             _cmbOperator.TabIndex = 0;
             _cmbOperator.Dock = DockStyle.Fill;
-            _cmbOperator.Height = S(36);
+            _cmbOperator.Height = S(38);
             _cmbOperator.Margin = new Padding(0, 0, 0, S(8));
             _accountGrid.Controls.Add(_cmbOperator, 0, 2);
 
@@ -225,7 +234,7 @@ namespace WxxyClient
             _accountGrid.Controls.Add(_txtAccount, 2, 2);
             _accountGrid.SetColumnSpan(_txtAccount, 2);
 
-            _lblPassword = CreateLabel("密码", 9F, FontStyle.Regular, Palette.Muted);
+            _lblPassword = CreateLabel("密码", 10F, FontStyle.Regular, Palette.Muted);
             _lblPassword.Margin = new Padding(0, 0, 0, S(4));
             _accountGrid.Controls.Add(_lblPassword, 0, 3);
             _accountGrid.SetColumnSpan(_lblPassword, 4);
@@ -239,7 +248,7 @@ namespace WxxyClient
             _accountGrid.Controls.Add(_txtPassword, 0, 4);
             _accountGrid.SetColumnSpan(_txtPassword, 3);
 
-            _btnShowPassword = CreateButton("显示", FlatButton.ButtonStyle.Tertiary, 9F);
+            _btnShowPassword = CreateButton("显示", FlatButton.ButtonStyle.Tertiary, 10F);
             _btnShowPassword.Dock = DockStyle.Fill;
             _btnShowPassword.Margin = new Padding(0, 0, 0, S(10));
             _btnShowPassword.TabIndex = 3;
@@ -260,22 +269,22 @@ namespace WxxyClient
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32f));
             buttons.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _btnSave = CreateButton("保存并应用", FlatButton.ButtonStyle.Primary, 9.5F);
+            _btnSave = CreateButton("保存并应用", FlatButton.ButtonStyle.Primary, 10.25F);
             _btnSave.Dock = DockStyle.Fill;
-            _btnSave.Height = S(34);
+            _btnSave.Height = S(36);
             _btnSave.Margin = new Padding(0, 0, S(8), 0);
             _btnSave.TabIndex = 4;
             _btnSave.Click += BtnSave_Click;
             buttons.Controls.Add(_btnSave, 0, 0);
 
-            _btnLogin = CreateButton("立即登录", FlatButton.ButtonStyle.Secondary, 9.5F);
+            _btnLogin = CreateButton("立即登录", FlatButton.ButtonStyle.Secondary, 10.25F);
             _btnLogin.Dock = DockStyle.Fill;
             _btnLogin.Margin = new Padding(0, 0, S(8), 0);
             _btnLogin.TabIndex = 5;
             _btnLogin.Click += delegate { _app.RequestLogin(); };
             buttons.Controls.Add(_btnLogin, 1, 0);
 
-            _btnPause = CreateButton("暂停自动登录", FlatButton.ButtonStyle.Tertiary, 9.5F);
+            _btnPause = CreateButton("暂停自动登录", FlatButton.ButtonStyle.Tertiary, 10.25F);
             _btnPause.Dock = DockStyle.Fill;
             _btnPause.Margin = new Padding(0);
             _btnPause.TabIndex = 6;
@@ -286,7 +295,7 @@ namespace WxxyClient
             };
             buttons.Controls.Add(_btnPause, 2, 0);
 
-            _lblSaved = CreateLabel("已保存", 9F, FontStyle.Bold, Palette.GreenText);
+            _lblSaved = CreateLabel("已保存", 10F, FontStyle.Bold, Palette.GreenText);
             _lblSaved.Anchor = AnchorStyles.Left;
             _lblSaved.Margin = new Padding(S(8), 0, 0, 0);
             _lblSaved.Visible = false;
@@ -311,7 +320,7 @@ namespace WxxyClient
             _swAutoStart.CheckedChanged += SwAutoStart_CheckedChanged;
             switches.Controls.Add(_swAutoStart);
 
-            _lblAutoStart = CreateLabel("开机自启", 9.5F, FontStyle.Regular, Palette.Ink);
+            _lblAutoStart = CreateLabel("开机自启", 10.5F, FontStyle.Regular, Palette.Ink);
             _lblAutoStart.Margin = new Padding(0, S(4), S(22), S(2));
             switches.Controls.Add(_lblAutoStart);
 
@@ -322,7 +331,7 @@ namespace WxxyClient
             _swNotify.CheckedChanged += SwNotify_CheckedChanged;
             switches.Controls.Add(_swNotify);
 
-            _lblNotify = CreateLabel("登录通知", 9.5F, FontStyle.Regular, Palette.Ink);
+            _lblNotify = CreateLabel("登录通知", 10.5F, FontStyle.Regular, Palette.Ink);
             _lblNotify.Margin = new Padding(0, S(4), 0, S(2));
             switches.Controls.Add(_lblNotify);
 
@@ -380,7 +389,7 @@ namespace WxxyClient
             logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             logHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-            _lblLogTitle = CreateLabel("运行日志", 12F, FontStyle.Bold, Palette.Ink);
+            _lblLogTitle = CreateLabel("运行日志", 13F, FontStyle.Bold, Palette.Ink);
             _lblLogTitle.Anchor = AnchorStyles.Left;
             _lblLogTitle.Margin = new Padding(0, S(2), 0, 0);
             logHeader.Controls.Add(_lblLogTitle, 0, 0);
@@ -390,7 +399,7 @@ namespace WxxyClient
             {
                 try
                 {
-                    if (!string.IsNullOrEmpty(_txtLog.Text)) Clipboard.SetText(_txtLog.Text);
+                    if (_logLines != null && _logLines.Length > 0) Clipboard.SetText(string.Join(Environment.NewLine, _logLines));
                     ShowSavedFeedback("已复制");
                 }
                 catch { }
@@ -417,32 +426,13 @@ namespace WxxyClient
             _logHost.BackColor = Palette.Inset;
             _logHost.Margin = new Padding(0);
             _logHost.Padding = new Padding(0);
-            _logHost.Resize += delegate { LayoutLogViewport(); };
-
-            _txtLog = new RichTextBox();
-            _txtLog.Dock = DockStyle.None;
-            _txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            _txtLog.ReadOnly = true;
-            _txtLog.WordWrap = true;
-            _txtLog.ScrollBars = RichTextBoxScrollBars.Vertical;
-            _txtLog.BorderStyle = BorderStyle.None;
-            _txtLog.BackColor = Palette.Inset;
-            _txtLog.ForeColor = Palette.Ink;
-            _txtLog.Font = UIFont(9.5F, FontStyle.Regular);
-            _txtLog.TabStop = false;
-            _txtLog.DetectUrls = false;
-            _txtLog.Margin = new Padding(0);
-            _txtLog.VScroll += delegate { _logPinnedBottom = IsScrolledToBottom(); };
-            _txtLog.Visible = false;
-            _logHost.Controls.Add(_txtLog);
-            _logPaint = new Panel();
+            _logFont = UIFont(10.5F, FontStyle.Regular);
+            _logPaint = new BufferedPanel();
             _logPaint.BackColor = Palette.Inset;
-            _logPaint.Location = new Point(0, 0);
             _logPaint.Dock = DockStyle.Fill;
             _logPaint.Paint += LogPaint_Paint;
             _logPaint.MouseWheel += LogPaint_MouseWheel;
             _logHost.Controls.Add(_logPaint);
-            _logPaint.BringToFront();
             logLayout.Controls.Add(_logHost, 0, 1);
 
             _cardLog.Controls.Add(logLayout);
@@ -470,7 +460,7 @@ namespace WxxyClient
             LinkLabel l = new GlassLinkLabel();
             l.AutoSize = true;
             l.Text = text;
-            l.Font = UIFont(9F, FontStyle.Regular);
+            l.Font = UIFont(10F, FontStyle.Regular);
             l.LinkColor = Palette.Accent;
             l.ActiveLinkColor = Palette.AccentPressed;
             l.VisitedLinkColor = Palette.Accent;
@@ -500,7 +490,7 @@ namespace WxxyClient
             sel.BorderActive = Palette.Ink;
             sel.BackColor = Palette.White;
             sel.ForeColor = Palette.Ink;
-            sel.Font = UIFont(10F, FontStyle.Regular);
+            sel.Font = UIFont(10.75F, FontStyle.Regular);
         }
 
         private AInput CreateInput()
@@ -514,8 +504,8 @@ namespace WxxyClient
             input.BackColor = Palette.White;
             input.ForeColor = Palette.Ink;
             input.PlaceholderColor = Palette.Gray;
-            input.Font = UIFont(10F, FontStyle.Regular);
-            input.Height = S(36);
+            input.Font = UIFont(10.75F, FontStyle.Regular);
+            input.Height = S(38);
             return input;
         }
 
@@ -636,9 +626,37 @@ namespace WxxyClient
         }
 
         private const int WM_DPICHANGED = 0x02E0;
+        private const int WM_ENTERSIZEMOVE = 0x0231;
+        private const int WM_EXITSIZEMOVE = 0x0232;
+        private const int WM_THEMECHANGED = 0x031A;
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_ENTERSIZEMOVE)
+            {
+                _inSizeMove = true;
+                base.WndProc(ref m);
+                return;
+            }
+            if (m.Msg == WM_EXITSIZEMOVE)
+            {
+                _inSizeMove = false;
+                base.WndProc(ref m);
+                if (_pendingRefreshAfterMove)
+                {
+                    _pendingRefreshAfterMove = false;
+                    if (_logPaint != null) _logPaint.Invalidate();
+                    if (_statusPanel != null) _statusPanel.Invalidate();
+                }
+                return;
+            }
+            if (m.Msg == WM_THEMECHANGED)
+            {
+                ReleaseHeaderResources();
+                base.WndProc(ref m);
+                if (_header != null) _header.Invalidate();
+                return;
+            }
             if (m.Msg == WM_DPICHANGED)
             {
                 int dpi = (int)(m.WParam.ToInt64() & 0xFFFF);
@@ -659,19 +677,22 @@ namespace WxxyClient
             MinimumSize = Size.Empty;
             ClientSize = new Size((int)Math.Round(ClientSize.Width * ratio), (int)Math.Round(ClientSize.Height * ratio));
             _root.Padding = new Padding(S(20), S(18), S(20), S(20));
-            _root.RowStyles[1].Height = S(156);
-            _statusPanel.Height = S(156);
-            _btnSpeed.Size = new Size(S(88), S(30));
-            _cmbOperator.Height = S(36);
-            _txtAccount.Height = S(36);
-            _txtPassword.Height = S(36);
-            _btnSave.Height = S(34);
+            _root.RowStyles[1].Height = S(164);
+            _statusPanel.Height = S(164);
+            _btnSpeed.Size = new Size(S(96), S(32));
+            _cmbOperator.Height = S(38);
+            _txtAccount.Height = S(38);
+            _txtPassword.Height = S(38);
+            _btnSave.Height = S(36);
             _swAutoStart.Size = new Size(S(42), S(24));
             _swNotify.Size = new Size(S(42), S(24));
             _accountGrid.ColumnStyles[1].Width = S(10);
             _accountGrid.ColumnStyles[3].Width = S(84);
             ApplyMinimumSize();
             ResumeLayout(true);
+            _statusPanel.SetDpiScale(_scale);
+            if (_statusPanel != null) _statusPanel.SetDpiScale(_scale);
+            FitAccountCard();
             _statusPanel.Invalidate();
         }
 
@@ -690,76 +711,6 @@ namespace WxxyClient
             }
             catch { }
         }
-
-        private int MeasureLogLineHeight()
-        {
-            try
-            {
-                int lines = _txtLog.GetLineFromCharIndex(Math.Max(0, _txtLog.TextLength));
-                if (lines >= 1)
-                {
-                    int a = _txtLog.GetFirstCharIndexFromLine(0);
-                    int b = _txtLog.GetFirstCharIndexFromLine(1);
-                    if (a >= 0 && b >= 0)
-                    {
-                        int d = _txtLog.GetPositionFromCharIndex(b).Y - _txtLog.GetPositionFromCharIndex(a).Y;
-                        if (d > 4) return d;
-                    }
-                }
-            }
-            catch { }
-            return Math.Max(1, _txtLog.Font.Height);
-        }
-
-        private void LayoutLogViewport()
-        {
-            if (_fittingLog || _logHost == null || _txtLog == null) return;
-            if (_logHost.ClientSize.Width <= 0 || _logHost.ClientSize.Height <= 0) return;
-            _fittingLog = true;
-            try
-            {
-                int lineH = MeasureLogLineHeight();
-                int topPad = S(4);
-                int avail = _logHost.ClientSize.Height - topPad;
-                int n = Math.Max(1, avail / lineH);
-                int h = n * lineH;
-                if (h > avail) h = Math.Max(lineH, avail);
-                _txtLog.Location = new Point(0, topPad);
-                _txtLog.Size = new Size(_logHost.ClientSize.Width, h);
-                SnapLogScroll();
-            }
-            finally { _fittingLog = false; }
-        }
-
-        private void SnapLogScroll()
-        {
-            if (_txtLog == null || !_txtLog.IsHandleCreated) return;
-            try
-            {
-                if (_logPinnedBottom)
-                {
-                    _txtLog.SelectionStart = _txtLog.TextLength;
-                    _txtLog.ScrollToCaret();
-                }
-                int first = SendMessage(_txtLog.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero).ToInt32();
-                if (first < 0) return;
-                int idx = _txtLog.GetFirstCharIndexFromLine(first);
-                if (idx < 0) return;
-                int y = _txtLog.GetPositionFromCharIndex(idx).Y;
-                if (y < -1)
-                {
-                    // 第一可见行被顶边裁掉：向下滚一行，让完整行从顶部开始
-                    SendMessage(_txtLog.Handle, EM_LINESCROLL, IntPtr.Zero, new IntPtr(1));
-                }
-            }
-            catch { }
-        }
-
-        private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
-        private const int EM_LINESCROLL = 0x00B6;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         private void FitAccountCard()
         {
@@ -780,10 +731,28 @@ namespace WxxyClient
             base.OnShown(e);
             FitAccountCard();
             FitWindowToWorkingArea();
-            LayoutLogViewport();
             CardPanel.ApplyRoundRegion(_btnSpeed, Math.Max(8f, _btnSpeed.Height / (2f * Math.Max(0.1f, _scale))));
             if (_header != null) _header.Invalidate();
             if (_logPaint != null) _logPaint.Invalidate();
+        }
+
+        private void ReleaseHeaderResources()
+        {
+            if (_headerTheme != IntPtr.Zero)
+            {
+                try { CloseThemeData(_headerTheme); } catch { }
+                _headerTheme = IntPtr.Zero;
+            }
+        }
+
+        private void ReleaseBuffers()
+        {
+            if (_logBuffer != null)
+            {
+                try { _logBuffer.Dispose(); } catch { }
+                _logBuffer = null;
+            }
+            if (_statusPanel != null) _statusPanel.ReleaseBuffer();
         }
 
         private void Header_Paint(object sender, PaintEventArgs e)
@@ -809,16 +778,15 @@ namespace WxxyClient
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct RECT32
+        private struct BITMAPINFOHEADER
         {
-            public int Left, Top, Right, Bottom;
+            public int biSize, biWidth, biHeight;
+            public short biPlanes, biBitCount;
+            public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct POINT32
-        {
-            public int X, Y;
-        }
+        private struct RECT32 { public int Left, Top, Right, Bottom; }
 
         [StructLayout(LayoutKind.Sequential)]
         private struct DTTOPTS
@@ -829,7 +797,8 @@ namespace WxxyClient
             public int crBorder;
             public int crShadow;
             public int iTextShadowType;
-            public POINT32 ptShadowOffset;
+            public int ptShadowOffsetX;
+            public int ptShadowOffsetY;
             public int iBorderSize;
             public int iFontPropId;
             public int iColorPropId;
@@ -841,60 +810,32 @@ namespace WxxyClient
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct BITMAPINFOHEADER
-        {
-            public int biSize;
-            public int biWidth;
-            public int biHeight;
-            public short biPlanes;
-            public short biBitCount;
-            public int biCompression;
-            public int biSizeImage;
-            public int biXPelsPerMeter;
-            public int biYPelsPerMeter;
-            public int biClrUsed;
-            public int biClrImportant;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
         private struct BLENDFUNCTION
         {
-            public byte BlendOp;
-            public byte BlendFlags;
-            public byte SourceConstantAlpha;
-            public byte AlphaFormat;
+            public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
         }
-
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-        private static extern int DrawThemeTextEx(IntPtr hTheme, IntPtr hdc, int iPartId, int iStateId, string pszText, int iCharCount, uint dwFlags, ref RECT32 pRect, ref DTTOPTS pOptions);
-
-        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr OpenThemeData(IntPtr hwnd, string pszClassList);
-
-        [DllImport("uxtheme.dll")]
-        private static extern int CloseThemeData(IntPtr hTheme);
 
         [DllImport("gdi32.dll")]
         private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-
-        [DllImport("gdi32.dll")]
-        private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
-
-        [DllImport("gdi32.dll")]
-        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
-
-        [DllImport("gdi32.dll")]
-        private static extern bool DeleteObject(IntPtr hObject);
-
         [DllImport("gdi32.dll")]
         private static extern bool DeleteDC(IntPtr hdc);
-
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFOHEADER pbmi, uint iUsage, out IntPtr ppvBits, IntPtr hSection, uint dwOffset);
         [DllImport("msimg32.dll")]
-        private static extern bool AlphaBlend(IntPtr hdcDest, int xoriginDest, int yoriginDest, int wDest, int hDest, IntPtr hdcSrc, int xoriginSrc, int yoriginSrc, int wSrc, int hSrc, BLENDFUNCTION ftn);
+        private static extern bool AlphaBlend(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, BLENDFUNCTION blend);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr OpenThemeData(IntPtr hwnd, string pszClassList);
+        [DllImport("uxtheme.dll")]
+        private static extern int CloseThemeData(IntPtr hTheme);
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int DrawThemeTextEx(IntPtr hTheme, IntPtr hdc, int iPartId, int iStateId, string pszText, int iCharCount, uint dwFlags, ref RECT32 pRect, ref DTTOPTS pOptions);
 
         private const int DTT_TEXTCOLOR = 0x00000001;
         private const int DTT_COMPOSITED = 0x00002000;
-        private const uint DT_FLAGS_BASE = 0;
 
         private void DrawGlassText(Graphics target, string text, Font font, Color color, Rectangle rect, TextFormatFlags flags)
         {
@@ -905,9 +846,14 @@ namespace WxxyClient
             IntPtr oldBmp = IntPtr.Zero;
             IntPtr hFont = IntPtr.Zero;
             IntPtr oldFont = IntPtr.Zero;
-            IntPtr theme = IntPtr.Zero;
             try
             {
+                if (_headerTheme == IntPtr.Zero && _header != null && _header.IsHandleCreated)
+                {
+                    _headerTheme = OpenThemeData(_header.Handle, "WINDOW");
+                }
+                if (_headerTheme == IntPtr.Zero) return;
+
                 hdcTarget = target.GetHdc();
                 hdcMem = CreateCompatibleDC(hdcTarget);
                 BITMAPINFOHEADER bi = new BITMAPINFOHEADER();
@@ -923,7 +869,6 @@ namespace WxxyClient
                 oldBmp = SelectObject(hdcMem, dib);
                 hFont = font.ToHfont();
                 oldFont = SelectObject(hdcMem, hFont);
-                theme = OpenThemeData(_header.Handle, "WINDOW");
                 RECT32 rc = new RECT32();
                 rc.Left = 0;
                 rc.Top = 0;
@@ -934,16 +879,14 @@ namespace WxxyClient
                 opt.dwFlags = DTT_TEXTCOLOR | DTT_COMPOSITED;
                 opt.crText = color.R | (color.G << 8) | (color.B << 16);
                 uint dt = (uint)flags;
-                DrawThemeTextEx(theme, hdcMem, 0, 0, text, text.Length, dt, ref rc, ref opt);
+                DrawThemeTextEx(_headerTheme, hdcMem, 0, 0, text, text.Length, dt, ref rc, ref opt);
                 BLENDFUNCTION bf = new BLENDFUNCTION();
                 bf.BlendOp = 0;
                 bf.SourceConstantAlpha = 255;
                 bf.AlphaFormat = 1;
                 AlphaBlend(hdcTarget, rect.X, rect.Y, rect.Width, rect.Height, hdcMem, 0, 0, rect.Width, rect.Height, bf);
             }
-            catch
-            {
-            }
+            catch { }
             finally
             {
                 if (hdcMem != IntPtr.Zero && oldFont != IntPtr.Zero) SelectObject(hdcMem, oldFont);
@@ -951,7 +894,6 @@ namespace WxxyClient
                 if (hdcMem != IntPtr.Zero && oldBmp != IntPtr.Zero) SelectObject(hdcMem, oldBmp);
                 if (dib != IntPtr.Zero) DeleteObject(dib);
                 if (hdcMem != IntPtr.Zero) DeleteDC(hdcMem);
-                if (theme != IntPtr.Zero) CloseThemeData(theme);
                 if (hdcTarget != IntPtr.Zero) target.ReleaseHdc(hdcTarget);
             }
         }
@@ -964,68 +906,113 @@ namespace WxxyClient
             if (_logPaint != null) _logPaint.Invalidate();
         }
 
-        private void LogPaint_Paint(object sender, PaintEventArgs e)
+        private void EnsureLogWrapped(Graphics g, Font font, int width)
         {
-            Graphics screen = e.Graphics;
-            if (_logPaint.ClientSize.Width <= 0 || _logPaint.ClientSize.Height <= 0) return;
-            Bitmap buffer = OpaqueText.Create(_logPaint.ClientSize.Width, _logPaint.ClientSize.Height, Palette.Inset);
-            Graphics g = Graphics.FromImage(buffer);
-            if (_logLines == null || _logLines.Length == 0 || _txtLog == null)
+            if (!_logWrapDirty && _logWrapWidth == width) return;
+            _logWrapDirty = false;
+            _logWrapWidth = width;
+            _logVisual.Clear();
+            _logVisualColors.Clear();
+            if (_logLines == null || _logLines.Length == 0) return;
+
+            using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic))
             {
-                OpaqueText.Blit(screen, buffer, 0, 0);
-                g.Dispose();
-                buffer.Dispose();
-                return;
-            }
-            Font font = _txtLog.Font;
-            int lineH = Math.Max(1, (int)Math.Ceiling(font.GetHeight(g)) + S(2));
-            int width = Math.Max(10, _logPaint.ClientSize.Width - S(8));
-            System.Collections.Generic.List<string> visual = new System.Collections.Generic.List<string>();
-            System.Collections.Generic.List<Color> colors = new System.Collections.Generic.List<Color>();
-            foreach (string line in _logLines)
-            {
-                Color col = ColorForLine(line);
-                string rest = line ?? "";
-                if (rest.Length == 0) { visual.Add(""); colors.Add(col); continue; }
-                while (rest.Length > 0)
+                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                foreach (string line in _logLines)
                 {
-                    int fit = rest.Length;
-                    while (fit > 1 && TextRenderer.MeasureText(rest.Substring(0, fit), font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding | TextFormatFlags.SingleLine).Width > width) fit--;
-                    visual.Add(rest.Substring(0, fit));
-                    colors.Add(col);
-                    rest = rest.Substring(fit);
+                    Color col = ColorForLine(line);
+                    string rest = line ?? "";
+                    if (rest.Length == 0)
+                    {
+                        _logVisual.Add("");
+                        _logVisualColors.Add(col);
+                        continue;
+                    }
+                    while (rest.Length > 0)
+                    {
+                        if (g.MeasureString(rest, font, 100000, sf).Width <= width)
+                        {
+                            _logVisual.Add(rest);
+                            _logVisualColors.Add(col);
+                            break;
+                        }
+                        int lo = 1;
+                        int hi = rest.Length;
+                        while (lo < hi)
+                        {
+                            int mid = (lo + hi + 1) >> 1;
+                            if (g.MeasureString(rest.Substring(0, mid), font, 100000, sf).Width <= width)
+                                lo = mid;
+                            else
+                                hi = mid - 1;
+                        }
+                        _logVisual.Add(rest.Substring(0, lo));
+                        _logVisualColors.Add(col);
+                        rest = rest.Substring(lo);
+                    }
                 }
             }
-            int visible = Math.Max(1, _logPaint.ClientSize.Height / lineH);
-            int maxScroll = Math.Max(0, visual.Count - visible);
-            if (_logPinnedBottom) _logScrollLine = maxScroll;
-            if (_logScrollLine > maxScroll) _logScrollLine = maxScroll;
-            int y = S(2);
-            for (int i = _logScrollLine; i < visual.Count; i++)
+        }
+
+        private void LogPaint_Paint(object sender, PaintEventArgs e)
+        {
+            int cw = _logPaint.ClientSize.Width;
+            int ch = _logPaint.ClientSize.Height;
+            if (cw <= 0 || ch <= 0) return;
+
+            if (_logBuffer == null || _logBuffer.Width != cw || _logBuffer.Height != ch)
             {
-                if (y >= _logPaint.ClientSize.Height) break;
-                OpaqueText.DrawTextOn(g, visual[i], font, new Rectangle(S(4), y, width, lineH), colors[i],
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
-                    TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.NoClipping);
-                y += lineH;
+                if (_logBuffer != null) { _logBuffer.Dispose(); _logBuffer = null; }
+                _logBuffer = new Bitmap(cw, ch, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
             }
-            OpaqueText.Blit(screen, buffer, 0, 0);
-            g.Dispose();
-            buffer.Dispose();
+
+            using (Graphics g = Graphics.FromImage(_logBuffer))
+            {
+                g.Clear(Color.FromArgb(255, Palette.Inset.R, Palette.Inset.G, Palette.Inset.B));
+                if (_logLines != null && _logLines.Length > 0 && _logFont != null)
+                {
+                    int lineH = Math.Max(1, (int)Math.Ceiling(_logFont.GetHeight(g)) + S(3));
+                    int width = Math.Max(10, cw - S(8));
+                    EnsureLogWrapped(g, _logFont, width);
+
+                    int visible = Math.Max(1, (ch - S(4)) / lineH);
+                    int maxScroll = Math.Max(0, _logVisual.Count - visible);
+                    if (_logPinnedBottom) _logScrollLine = maxScroll;
+                    if (_logScrollLine > maxScroll) _logScrollLine = maxScroll;
+                    if (_logScrollLine == maxScroll) _logPinnedBottom = true;
+
+                    int y = S(2);
+                    for (int i = _logScrollLine; i < _logVisual.Count; i++)
+                    {
+                        if (y + lineH > ch + S(2)) break;
+                        OpaqueText.DrawTextOn(g, _logVisual[i], _logFont, new Rectangle(S(4), y, width, lineH), _logVisualColors[i],
+                            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
+                            TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.NoClipping);
+                        y += lineH;
+                    }
+                }
+            }
+            OpaqueText.Blit(e.Graphics, _logBuffer, 0, 0);
         }
 
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (_uiReady) FitAccountCard();
-            if (_uiReady) LayoutLogViewport();
-            if (WindowState == FormWindowState.Minimized) ScheduleTrimMemory();
+            if (WindowState == FormWindowState.Minimized)
+            {
+                ReleaseBuffers();
+                ScheduleTrimMemory();
+            }
         }
 
         protected override void OnVisibleChanged(EventArgs e)
         {
             base.OnVisibleChanged(e);
-            if (!Visible) ScheduleTrimMemory();
+            if (!Visible)
+            {
+                ReleaseBuffers();
+                ScheduleTrimMemory();
+            }
         }
 
         private void BtnShowPassword_Click(object sender, EventArgs e)
@@ -1155,61 +1142,22 @@ namespace WxxyClient
             if (ok) ShowSavedFeedback(value ? "自启已开启" : "自启已关闭");
         }
 
-        private bool IsScrolledToBottom()
-        {
-            try
-            {
-                int visible = _txtLog.ClientSize.Height;
-                Point bottom = new Point(1, Math.Max(0, visible - 2));
-                int idx = _txtLog.GetCharIndexFromPosition(bottom);
-                return idx >= _txtLog.TextLength - 2;
-            }
-            catch { return true; }
-        }
-
         public void RefreshLog(bool force)
         {
             long version = _app.LogVersion;
             if (!force && version == _lastLogVersion) return;
             _lastLogVersion = version;
 
-            string[] all = _app.LogTail(300);
+            string[] all = _app.LogTail(200);
             _logLines = all ?? new string[0];
+            _logWrapDirty = true;
+            if (force) _logPinnedBottom = true;
+            if (_inSizeMove)
+            {
+                _pendingRefreshAfterMove = true;
+                return;
+            }
             if (_logPaint != null) _logPaint.Invalidate();
-            bool follow = force || _logPinnedBottom;
-            int firstVisible = 0;
-            try { firstVisible = _txtLog.GetCharIndexFromPosition(new Point(1, 1)); } catch { }
-
-            _txtLog.SuspendLayout();
-            _txtLog.Clear();
-            if (all != null)
-            {
-                foreach (string line in all)
-                {
-                    _txtLog.SelectionStart = _txtLog.TextLength;
-                    _txtLog.SelectionLength = 0;
-                    _txtLog.SelectionColor = ColorForLine(line);
-                    _txtLog.AppendText(line + "\n");
-                }
-            }
-            _txtLog.ResumeLayout();
-
-            if (follow)
-            {
-                _txtLog.SelectionStart = _txtLog.TextLength;
-                _txtLog.ScrollToCaret();
-                _logPinnedBottom = true;
-                LayoutLogViewport();
-            }
-            else
-            {
-                try
-                {
-                    _txtLog.SelectionStart = Math.Min(firstVisible, _txtLog.TextLength);
-                    _txtLog.ScrollToCaret();
-                }
-                catch { }
-            }
         }
 
         private static Color ColorForLine(string line)
@@ -1232,17 +1180,22 @@ namespace WxxyClient
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            ReleaseBuffers();
+            ReleaseHeaderResources();
             base.OnFormClosed(e);
-            // 关闭窗口即销毁窗体（托盘仍在），下次打开按需重建；随后收缩工作集，降低常驻托盘时的内存占用
-            TrimMemory();
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _savedTimer != null)
+            if (disposing)
             {
-                try { _savedTimer.Stop(); _savedTimer.Dispose(); } catch { }
-                _savedTimer = null;
+                if (_savedTimer != null)
+                {
+                    try { _savedTimer.Stop(); _savedTimer.Dispose(); } catch { }
+                    _savedTimer = null;
+                }
+                ReleaseBuffers();
+                ReleaseHeaderResources();
             }
             base.Dispose(disposing);
         }
@@ -1302,21 +1255,64 @@ namespace WxxyClient
         }
     }
 
+    internal class BufferedTableLayoutPanel : TableLayoutPanel
+    {
+        public BufferedTableLayoutPanel()
+        {
+            DoubleBuffered = true;
+        }
+    }
+
+    internal class BufferedPanel : Panel
+    {
+        public BufferedPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            // 内容由 Paint 完整绘制，跳过默认背景擦除减少拉伸闪烁。
+        }
+    }
+
     internal class CardPanel : Panel
     {
+        private int _regionW, _regionH;
+        private float _dpiScale = 1f;
+
         public CardPanel()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Color.Black;
-            Resize += delegate { ApplyRoundRegion(this, 18f); };
+            Resize += delegate { UpdateRegion(); };
+        }
+
+        private void UpdateRegion()
+        {
+            if (Width <= 2 || Height <= 2) return;
+            if (_regionW == Width && _regionH == Height) return;
+            _regionW = Width;
+            _regionH = Height;
+            ApplyRoundRegion(this, 18f, _dpiScale);
         }
 
         internal static void ApplyRoundRegion(Control c, float radiusLogical)
         {
-            if (c.Width <= 2 || c.Height <= 2) return;
             float scale = 1f;
-            try { using (Graphics g = c.CreateGraphics()) scale = g.DpiX / 96f; } catch { }
+            Form f = c.FindForm();
+            if (f != null && f.IsHandleCreated)
+            {
+                try { using (Graphics g = Graphics.FromHwnd(f.Handle)) scale = g.DpiX / 96f; } catch { }
+            }
+            ApplyRoundRegion(c, radiusLogical, scale);
+        }
+
+        internal static void ApplyRoundRegion(Control c, float radiusLogical, float scale)
+        {
+            if (c.Width <= 2 || c.Height <= 2) return;
             if (scale <= 0f) scale = 1f;
             float radius = radiusLogical * scale;
             using (System.Drawing.Drawing2D.GraphicsPath path = StatusPanel.RoundedRect(new RectangleF(0, 0, c.Width, c.Height), radius))
@@ -1330,10 +1326,16 @@ namespace WxxyClient
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.Clear(Color.Black);
             float s = g.DpiX / 96f;
             if (s <= 0f) s = 1f;
+            if (Math.Abs(_dpiScale - s) > 0.001f)
+            {
+                _dpiScale = s;
+                _regionW = -1;
+                UpdateRegion();
+            }
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.Clear(Color.Black);
             RectangleF r = new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f);
             using (System.Drawing.Drawing2D.GraphicsPath path = StatusPanel.RoundedRect(r, 18f * s))
             using (SolidBrush b = new SolidBrush(Palette.Card))

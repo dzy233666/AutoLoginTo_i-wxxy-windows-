@@ -12,16 +12,20 @@ namespace WxxyClient
         [DllImport("kernel32.dll")]
         private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr minimumWorkingSetSize, IntPtr maximumWorkingSetSize);
 
+        [DllImport("psapi.dll")]
+        private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
         public static void Run()
         {
             try
             {
-                GC.Collect();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
                 GC.WaitForPendingFinalizers();
-                GC.Collect();
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true);
                 using (Process p = Process.GetCurrentProcess())
                 {
-                    SetProcessWorkingSetSize(p.Handle, new IntPtr(-1), new IntPtr(-1));
+                    try { EmptyWorkingSet(p.Handle); } catch { }
+                    try { SetProcessWorkingSetSize(p.Handle, new IntPtr(-1), new IntPtr(-1)); } catch { }
                 }
             }
             catch { }
