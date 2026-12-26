@@ -3,6 +3,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace WxxyClient
@@ -48,10 +50,27 @@ namespace WxxyClient
         public static readonly Color SwitchOff = Color.FromArgb(0xD2, 0xD2, 0xD7);
     }
 
+    /// <summary>
+    /// 衬线字体：fonts\Newsreader-Regular.ttf / Newsreader-Bold.ttf（Newsreader 衬线，附带 Noto Serif SC 的中文衬线字形，
+    /// 因为 Newsreader 本身没有中文）。
+    /// GDI+ 通过 PrivateFontCollection 使用；GDI（DrawThemeTextEx 玻璃标题、原生 TextBox）通过 AddFontResourceEx(FR_PRIVATE) 使用。
+    /// 字体文件缺失时回退到 Microsoft YaHei UI。
+    /// </summary>
     internal static class UiFonts
     {
-        private static string _family;
-        private static string _display;
+        private const uint FR_PRIVATE = 0x10;
+        private static readonly object _lock = new object();
+        private static bool _loaded;
+        private static PrivateFontCollection _private;
+        private static FontFamily _serif;
+        private static FontFamily _serifBold;
+        private static readonly System.Collections.Generic.List<string> _gdiFiles = new System.Collections.Generic.List<string>();
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int AddFontResourceEx(string lpszFilename, uint fl, IntPtr pdv);
+
+        [DllImport("gdi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern int RemoveFontResourceEx(string lpFileName, uint fl, IntPtr pdv);
 
         private static bool Has(string name)
         {
@@ -62,42 +81,121 @@ namespace WxxyClient
             catch { return false; }
         }
 
-        public static string Family
+        private static string FindFontsDir()
         {
-            get
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            string[] candidates = new string[]
             {
-                if (_family == null)
+                Path.Combine(baseDir, "fonts"),
+                Path.Combine(baseDir, "..\\fonts")
+            };
+            foreach (string c in candidates)
+            {
+                try
                 {
-                    if (Has("Segoe UI Variable Text")) _family = "Segoe UI Variable Text";
-                    else if (Has("Segoe UI")) _family = "Segoe UI";
-                    else _family = "Microsoft YaHei UI";
+                    if (File.Exists(Path.Combine(c, "Newsreader-Regular.ttf"))) return Path.GetFullPath(c);
                 }
-                return _family;
+                catch { }
+            }
+            return null;
+        }
+
+        private static FontFamily FindFamily(PrivateFontCollection pfc, string name, FontStyle style)
+        {
+            foreach (FontFamily f in pfc.Families)
+            {
+                if (string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase) && f.IsStyleAvailable(style)) return f;
+            }
+            return null;
+        }
+
+        private static void EnsureLoaded()
+        {
+            if (_loaded) return;
+            lock (_lock)
+            {
+                if (_loaded) return;
+                _loaded = true;
+                try
+                {
+                    string dir = FindFontsDir();
+                    if (dir == null) return;
+                    string regular = Path.Combine(dir, "Newsreader-Regular.ttf");
+                    string bold = Path.Combine(dir, "Newsreader-Bold.ttf");
+                    PrivateFontCollection pfc = new PrivateFontCollection();
+                    pfc.AddFontFile(regular);
+                    bool hasBold = File.Exists(bold);
+                    if (hasBold) pfc.AddFontFile(bold);
+                    FontFamily reg = FindFamily(pfc, "Newsreader", FontStyle.Regular);
+                    if (reg == null && pfc.Families.Length > 0) reg = pfc.Families[0];
+                    if (reg == null) return;
+                    _private = pfc;
+                    _serif = reg;
+                    _serifBold = hasBold ? FindFamily(pfc, "Newsreader", FontStyle.Bold) : null;
+
+                    // 让 GDI 也能按字体名找到它（仅本进程可见）。
+                    if (AddFontResourceEx(regular, FR_PRIVATE, IntPtr.Zero) > 0) _gdiFiles.Add(regular);
+                    if (hasBold && AddFontResourceEx(bold, FR_PRIVATE, IntPtr.Zero) > 0) _gdiFiles.Add(bold);
+                    AppDomain.CurrentDomain.ProcessExit += delegate { Unload(); };
+                }
+                catch
+                {
+                    _serif = null;
+                    _serifBold = null;
+                }
             }
         }
 
-        public static string Display
+        public static void Unload()
         {
-            get
+            lock (_lock)
             {
-                if (_display == null)
+                foreach (string f in _gdiFiles)
                 {
-                    if (Has("Segoe UI Variable Display")) _display = "Segoe UI Variable Display";
-                    else _display = Family;
+                    try { RemoveFontResourceEx(f, FR_PRIVATE, IntPtr.Zero); } catch { }
                 }
-                return _display;
+                _gdiFiles.Clear();
             }
         }
 
-        // 中文会自动回退到 Microsoft YaHei UI
+        public static bool SerifLoaded
+        {
+            get { EnsureLoaded(); return _serif != null; }
+        }
+
+        private static Font Make(float size, FontStyle style, GraphicsUnit unit)
+        {
+            EnsureLoaded();
+            if (_serif != null)
+            {
+                try
+                {
+                    bool bold = (style & FontStyle.Bold) != 0;
+                    FontFamily fam = bold && _serifBold != null ? _serifBold : _serif;
+                    FontStyle use = style;
+                    if (!fam.IsStyleAvailable(use))
+                    {
+                        // 单独的粗体文件本身是 Regular 样式：去掉 Bold 标志，避免 GDI+ 再描粗一次。
+                        if (bold && fam == _serifBold) use &= ~FontStyle.Bold;
+                        if (!fam.IsStyleAvailable(use)) use = FontStyle.Regular;
+                    }
+                    return new Font(fam, size, use, unit);
+                }
+                catch { }
+            }
+            string fallback = Has("Microsoft YaHei UI") ? "Microsoft YaHei UI" : FontFamily.GenericSansSerif.Name;
+            try { return new Font(fallback, size, style, unit); }
+            catch { return new Font(FontFamily.GenericSansSerif, size, style, unit); }
+        }
+
         public static Font Get(float size, FontStyle style)
         {
-            return new Font(Family, size, style, GraphicsUnit.Point);
+            return Make(size, style, GraphicsUnit.Point);
         }
 
         public static Font GetDisplay(float pixelSize, FontStyle style, float scale)
         {
-            return new Font(Display, pixelSize * scale, style, GraphicsUnit.Pixel);
+            return Make(pixelSize * scale, style, GraphicsUnit.Pixel);
         }
     }
 

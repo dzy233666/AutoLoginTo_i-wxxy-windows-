@@ -58,7 +58,7 @@ namespace WxxyClient
 
         private static Font UIFont(float size, FontStyle style)
         {
-            return new Font("Microsoft YaHei UI", size, style, GraphicsUnit.Point);
+            return UiFonts.Get(size, style);
         }
 
         private void InitializeUi()

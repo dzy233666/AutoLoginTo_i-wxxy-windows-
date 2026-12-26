@@ -428,7 +428,7 @@ namespace WxxyClient
             _txtLog.BorderStyle = BorderStyle.None;
             _txtLog.BackColor = Palette.Inset;
             _txtLog.ForeColor = Palette.Ink;
-            _txtLog.Font = new Font("Consolas", 9.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _txtLog.Font = UIFont(9.5F, FontStyle.Regular);
             _txtLog.TabStop = false;
             _txtLog.DetectUrls = false;
             _txtLog.Margin = new Padding(0);
