@@ -19,10 +19,7 @@ namespace WxxyClient
         private readonly EventWaitHandle _showEvent;
 
         private NotifyIcon _tray;
-        private ContextMenuStrip _menu;
-        private ToolStripMenuItem _statusItem;
-        private ToolStripMenuItem _pauseItem;
-        private ToolStripMenuItem _autoStartItem;
+        private TrayMenuForm _trayMenu;
         private MainForm _form;
         private SpeedTestForm _speedForm;
         private System.Windows.Forms.Timer _uiTimer;
@@ -48,7 +45,6 @@ namespace WxxyClient
         private bool _autoStart;
         private bool _exiting;
         private string _lastTip = "";
-        private string _lastStatusText = "";
 
         public TrayApp(AppConfig cfg, EventWaitHandle showEvent, bool showSettings)
         {
@@ -68,12 +64,12 @@ namespace WxxyClient
 
             _autoStart = TaskHelper.IsInstalled();
 
-            BuildMenu();
             _tray = new NotifyIcon();
             _tray.Icon = _iconIdle;
             _tray.Text = "校园网助手";
-            _tray.ContextMenuStrip = _menu;
+            _tray.ContextMenuStrip = null;
             _tray.Visible = true;
+            _tray.MouseUp += Tray_MouseUp;
             _tray.DoubleClick += delegate { ShowSettings(); };
             _tray.MouseMove += Tray_MouseMove;
 
@@ -136,7 +132,8 @@ namespace WxxyClient
                     _trimTimer.Stop();
                     bool mainOpen = _form != null && !_form.IsDisposed;
                     bool speedOpen = _speedForm != null && !_speedForm.IsDisposed;
-                    if (!mainOpen && !speedOpen)
+                    bool menuOpen = _trayMenu != null && !_trayMenu.IsDisposed;
+                    if (!mainOpen && !speedOpen && !menuOpen)
                     {
                         OpaqueText.ReleaseScratch();
                         UiFonts.ReleaseAll();
@@ -337,67 +334,44 @@ namespace WxxyClient
             _monitor = null;
         }
 
-        private void BuildMenu()
+        private void Tray_MouseUp(object sender, MouseEventArgs e)
         {
-            _menu = new ContextMenuStrip();
-            _statusItem = new ToolStripMenuItem("● 未接入");
-            _statusItem.Enabled = false;
-
-            ToolStripMenuItem openItem = new ToolStripMenuItem("打开设置");
-            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-            openItem.Click += delegate { ShowSettings(); };
-
-            ToolStripMenuItem loginItem = new ToolStripMenuItem("立即登录");
-            loginItem.Click += delegate { RequestLogin(); };
-
-            ToolStripMenuItem speedItem = new ToolStripMenuItem("一键测速");
-            speedItem.Click += delegate { ShowSpeedTest(); };
-
-            _pauseItem = new ToolStripMenuItem("暂停自动登录");
-            _pauseItem.CheckOnClick = false;
-            _pauseItem.Click += delegate { SetPaused(!Paused); };
-
-            _autoStartItem = new ToolStripMenuItem("开机自启（登录时）");
-            _autoStartItem.CheckOnClick = false;
-            _autoStartItem.Click += delegate { SetAutoStart(!_autoStart, null); };
-
-            ToolStripMenuItem logItem = new ToolStripMenuItem("打开日志");
-            logItem.Click += delegate { OpenLog(); };
-
-            ToolStripMenuItem aboutItem = new ToolStripMenuItem("关于");
-            aboutItem.Click += delegate
-            {
-                MessageBox.Show("校园网助手 1.0\r\n\r\n配置：" + _cfg.ConfigPath + "\r\n日志：" + _log.Path,
-                    "关于", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            };
-
-            ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
-            exitItem.Click += delegate { ExitApp(); };
-
-            _menu.Items.Add(_statusItem);
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(openItem);
-            _menu.Items.Add(loginItem);
-            _menu.Items.Add(speedItem);
-            _menu.Items.Add(_pauseItem);
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(_autoStartItem);
-            _menu.Items.Add(logItem);
-            _menu.Items.Add(aboutItem);
-            _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(exitItem);
-
-            _menu.Opening += delegate
-            {
-                MonitorStatus st = Status;
-                _statusItem.Text = "● " + StateText(st.State) + (string.IsNullOrEmpty(st.Detail) ? "" : "：" + st.Detail);
-                _pauseItem.Checked = Paused;
-                _pauseItem.Text = Paused ? "恢复自动登录" : "暂停自动登录";
-                _autoStartItem.Checked = _autoStart;
-            };
+            if (e.Button == MouseButtons.Right) ShowTrayMenu();
         }
 
-        private static string StateText(string state)
+        internal void ShowTrayMenu()
+        {
+            try
+            {
+                if (_trayMenu != null && !_trayMenu.IsDisposed)
+                {
+                    _trayMenu.CloseMenu();
+                    return;
+                }
+                if (_trimTimer != null) _trimTimer.Stop();
+                TrayMenuForm menu = new TrayMenuForm(this);
+                _trayMenu = menu;
+                menu.FormClosed += delegate
+                {
+                    if (object.ReferenceEquals(_trayMenu, menu)) _trayMenu = null;
+                    try { menu.Dispose(); } catch { }
+                    ScheduleTrayTrim();
+                };
+                menu.Show();
+            }
+            catch (Exception ex)
+            {
+                TaskHelper.LogSetup("tray menu failed: " + ex);
+            }
+        }
+
+        internal void ShowAbout()
+        {
+            MessageBox.Show("校园网助手 1.0\r\n\r\n配置：" + _cfg.ConfigPath + "\r\n日志：" + _log.Path,
+                "关于", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        internal static string StateText(string state)
         {
             switch (state)
             {
@@ -448,19 +422,6 @@ namespace WxxyClient
             _tipCompact = "校园网助手 · " + (pausedNow ? "已暂停自动登录" : StateText(st.State));
             UpdateTrayText();
 
-            string statusText = "● " + (pausedNow ? "已暂停自动登录" : StateText(st.State)) +
-                ((!pausedNow && !string.IsNullOrEmpty(st.Detail)) ? "：" + st.Detail : "");
-            if (_statusItem != null && _lastStatusText != statusText)
-            {
-                _lastStatusText = statusText;
-                _statusItem.Text = statusText;
-            }
-            if (_pauseItem != null)
-            {
-                _pauseItem.Checked = Paused;
-                _pauseItem.Text = Paused ? "恢复自动登录" : "暂停自动登录";
-            }
-            if (_autoStartItem != null) _autoStartItem.Checked = _autoStart;
 
             if (_form != null && !_form.IsDisposed && _form.Visible && !_form.IsInSizeMove)
             {
