@@ -61,14 +61,17 @@ namespace WxxyClient
             {
                 if (!created)
                 {
-                    SignalExistingInstance();
+                    // 开机时 Run 项和旧的登录计划任务可能各启动一次。
+                    // 第二次若仍是 --tray，只是重复自启，不能把设置窗口弹出来。
+                    // 用户自己再次双击 exe（没有 --tray）时，才通知已运行的实例打开设置。
+                    if (!trayOnly || forceShow) SignalExistingInstance();
                     return;
                 }
 
                 using (EventWaitHandle showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName))
                 {
                     AppConfig cfg = AppConfig.Load();
-                    bool show = forceShow || !trayOnly || !cfg.HasUsableCredentials;
+                    bool show = forceShow || !trayOnly;
                     using (TrayApp app = new TrayApp(cfg, showEvent, show))
                     {
                         Application.Run(app);

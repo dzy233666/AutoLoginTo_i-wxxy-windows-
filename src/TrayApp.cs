@@ -84,7 +84,7 @@ namespace WxxyClient
             _uiTimer.Tick += UiTimer_Tick;
             _uiTimer.Start();
 
-            if (showSettings || !cfg.HasUsableCredentials) ShowSettings();
+            if (showSettings) ShowSettings();
             UpdateUi();
         }
 
